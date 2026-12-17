@@ -52,7 +52,7 @@ ReviewCopilot can be driven entirely from the command line or over HTTP, so codi
   - `ta` takes `--input CSV`, with optional `--id-col`, `--title-col`, `--abstract-col`, `--exclude-keywords "a,b"` (`""` for none), `--min-words`, `--max-words` and `--batch-size`.
   - `ft` takes `--pdf-dir DIR`, with optional `--max-chars` and `--keep-references`.
 - **Criteria:** `--criteria FILE`, or `--framework X` with `--criterion Element="text"` (repeatable). Optional: `--additional`, `--strict` (turns off "include when unclear"), `--missing-threshold N`.
-- **Model:** `--provider`, `--model`, plus optional `--effort low|medium|high`, `--base-url`, `--input-price`, `--output-price`, `--max-output-tokens`.
+- **Model:** `--provider`, `--model`, plus optional `--effort none|low|medium|high|xhigh` (default `low`), `--temperature`, `--base-url`, `--input-price`, `--output-price`, `--max-output-tokens`. GPT-6 and GPT-5.6 models use `--temperature` only with `--effort none`; current Claude models ignore it. `run_config.json` records what was sent (`temperature_sent`, `effort_sent`). Recommended: `--effort none --temperature 0` for title/abstract and `--effort medium` for full text.
 - **Agreement with humans:** `--human-col COL --human-include VALUE [--human-include VALUE2]`.
 - **Run control:** `--pilot N`, `--target-n N`, `--seed`, `--workers`, `--max-retries`, `--max-cost USD`, `--out DIR`, `--name` and `--quiet`.
 
