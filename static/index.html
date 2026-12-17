@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReviewCopilot</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">RC</span>
+    <div>
+      <div class="brand-name">ReviewCopilot</div>
+      <div class="brand-sub">AI screening for systematic reviews, running on your computer</div>
+    </div>
+  </div>
+  <div class="model-pill" id="modelPill" title="Current model">No model selected</div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-tab="model">1 · Model</button>
+  <button class="tab" data-tab="criteria">2 · Criteria</button>
+  <button class="tab" data-tab="ta">3 · Title/Abstract</button>
+  <button class="tab" data-tab="ft">4 · Full text</button>
+  <button class="tab" data-tab="cost">Cost estimator</button>
+  <button class="tab" data-tab="runs">Runs <span id="runsBadge" class="badge hidden">0</span></button>
+</nav>
+
+<main>
+<!-- ================================================================ MODEL -->
+<section class="panel active" id="tab-model">
+  <div class="grid two">
+    <div class="card">
+      <h2>AI model</h2>
+      <label>Provider
+        <select id="provider"></select>
+      </label>
+      <label>Model
+        <select id="modelSelect"></select>
+      </label>
+      <label id="customModelWrap" class="hidden">Model ID
+        <input id="customModel" placeholder="e.g. gpt-5.5, qwen3-max, llama3.1:70b">
+      </label>
+      <label>API key <span class="muted" id="keyHint"></span>
+        <input id="apiKey" type="password" autocomplete="off" placeholder="Paste your key">
+      </label>
+      <label class="check"><input type="checkbox" id="rememberKey"> Remember keys in this browser (stored locally only, one key per provider)</label>
+      <details>
+        <summary>Advanced</summary>
+        <label>Base URL <span class="muted" id="baseUrlNote"></span>
+          <input id="baseUrl">
+        </label>
+        <div class="grid three">
+          <label>Temperature
+            <input id="temperature" type="number" min="0" max="2" step="0.1" value="0">
+          </label>
+          <label>Reasoning effort
+            <select id="effort">
+              <option value="default">Model default</option>
+              <option value="none">None (no reasoning; allows temperature 0)</option>
+              <option value="low" selected>Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+            </select>
+          </label>
+          <label>Max output tokens
+            <input id="maxTokens" type="number" min="256" step="256" value="16000">
+          </label>
+        </div>
+        <p class="muted small">Reasoning models (GPT-6, GPT-5.6) accept a custom temperature only with effort "None"; otherwise they run at their default. Current Claude models always reason ("None" is sent as "Low") and ignore temperature. The temperature actually used is saved with each run.</p>
+      </details>
+      <div class="row">
+        <button id="testBtn" class="secondary">Test connection</button>
+        <span id="testResult" class="small"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Price for this model</h2>
+      <p class="muted small">USD per 1 million tokens. Defaults are from <span id="pricesAsOf"></span>; providers change prices often, so check <a id="pricingLink" target="_blank" rel="noopener">the provider's pricing page</a> and edit below if needed.</p>
+      <div class="grid two">
+        <label>Input $/1M tokens <input id="priceIn" type="number" min="0" step="0.01"></label>
+        <label>Output $/1M tokens <input id="priceOut" type="number" min="0" step="0.01"></label>
+      </div>
+      <p class="small" id="reasoningNote"></p>
+      <details>
+        <summary>Edit prices for all models (used in the cost comparison)</summary>
+        <div class="table-wrap"><table class="tight" id="priceTable"></table></div>
+        <button class="secondary small-btn" id="resetPrices">Reset to defaults</button>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================= CRITERIA -->
+<section class="panel" id="tab-criteria">
+  <div class="card">
+    <div class="row between">
+      <h2>Eligibility framework</h2>
+      <button class="secondary small-btn" id="loadExample">Load example (Fiber review, PICOS)</button>
+    </div>
+    <div class="fw-grid" id="fwGrid"></div>
+    <div id="customEditor" class="hidden">
+      <label>Custom elements (one per line)
+        <textarea id="customElements" rows="4" placeholder="Population&#10;Intervention&#10;Outcome&#10;Language"></textarea>
+      </label>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Target criteria <span class="muted small" id="fwUse"></span></h2>
+    <p class="muted small">Describe what to include and exclude for each element. Leave an element blank if it isn't restricted.</p>
+    <div id="criteriaFields"></div>
+    <label>Additional criteria (optional)
+      <textarea id="additionalCriteria" rows="2" placeholder="e.g. English-language publications only; human studies only"></textarea>
+    </label>
+    <div class="grid two">
+      <label class="check"><input type="checkbox" id="inclusive" checked> Lean towards inclusion when unclear (recommended for screening: favors sensitivity)</label>
+      <label>Exclude when this many elements cannot be identified
+        <input id="missingThreshold" type="number" min="0" max="10" value="2">
+        <span class="muted small">0 turns this rule off</span>
+      </label>
+    </div>
+  </div>
+</section>
+
+<!-- =========================================================== TITLE/ABS -->
+<section class="panel" id="tab-ta">
+  <div class="grid two">
+    <div class="card">
+      <h2>Records file</h2>
+      <p class="muted small">CSV or TSV with one record per row (deduplicated export from Zotero, EndNote, Rayyan, Covidence, or <a href="https://sr-accelerator.com/" target="_blank" rel="noopener">SR-Accelerator</a>).</p>
+      <input type="file" id="csvFile" accept=".csv,.tsv,.txt">
+      <div id="csvInfo" class="small"></div>
+      <div id="colMap" class="hidden">
+        <div class="grid three">
+          <label>ID column <select id="colId"></select></label>
+          <label>Title column <select id="colTitle"></select></label>
+          <label>Abstract column <select id="colAbstract"></select></label>
+        </div>
+        <details>
+          <summary>Compare with human decisions (optional)</summary>
+          <label>Human decision column <select id="colHuman"></select></label>
+          <div id="humanValues" class="small"></div>
+        </details>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Screening options</h2>
+      <label>Pre-AI title exclusion keywords <span class="muted small">(comma-separated; no AI cost)</span>
+        <textarea id="exclKeywords" rows="2"></textarea>
+      </label>
+      <div class="grid two">
+        <label>Exclude abstracts shorter than (words) <input id="minWords" type="number" min="0" value="10"></label>
+        <label>Exclude abstracts longer than (words) <input id="maxWords" type="number" min="0" value="700"><span class="muted small">0 = no limit</span></label>
+        <label>Articles per API call <input id="batchSize" type="number" min="1" max="20" value="2"></label>
+        <label>Parallel calls <input id="workers" type="number" min="1" max="16" value="4"></label>
+      </div>
+    </div>
+  </div>
+  <div class="card actions">
+    <button id="taQuick" class="secondary">Quick cost estimate (no API calls)</button>
+    <button id="taPilot" class="secondary">Run pilot for cost estimate</button>
+    <button id="taRun" class="primary">Screen all records</button>
+  </div>
+  <div id="taJob"></div>
+</section>
+
+<!-- ============================================================ FULL TEXT -->
+<section class="panel" id="tab-ft">
+  <div class="grid two">
+    <div class="card">
+      <h2>PDFs</h2>
+      <p class="muted small">Pick the folder that holds your PDFs. Subfolders are included, and duplicates such as “name (1).pdf” are skipped.</p>
+      <div class="row">
+        <button class="primary" id="chooseFolderBtn" type="button">Choose folder…</button>
+        <label class="secondary filebtn" for="pdfDirInput">Upload a whole folder</label>
+        <label class="secondary filebtn" for="pdfFiles">Upload PDF files</label>
+      </div>
+      <input type="file" id="pdfDirInput" webkitdirectory directory multiple class="visually-hidden">
+      <input type="file" id="pdfFiles" accept=".pdf" multiple class="visually-hidden">
+      <div class="or">or type / paste a folder path</div>
+      <div class="row"><input id="pdfFolder" placeholder="/Users/you/Review/PDFs   or   C:\Review\PDFs"><button class="secondary" id="pdfFolderBtn" type="button">Load</button></div>
+      <p class="muted small">“Choose folder…” and typed paths read the PDFs in place. The upload options copy the files into the app's workspace instead, which works even if your system blocks direct folder access.</p>
+      <div id="pdfInfo" class="small"></div>
+    </div>
+    <div class="card">
+      <h2>Full-text options</h2>
+      <label class="check"><input type="checkbox" id="stripRefs" checked> Remove the reference list before sending (saves tokens)</label>
+      <label>Maximum characters per article <input id="maxChars" type="number" min="0" step="10000" value="150000"><span class="muted small">≈ 4 characters per token; 0 = no limit. Truncated articles are flagged in the output.</span></label>
+      <label>Parallel calls <input id="ftWorkers" type="number" min="1" max="8" value="2"></label>
+    </div>
+  </div>
+  <div class="card actions">
+    <button id="ftQuick" class="secondary">Quick cost estimate (no API calls)</button>
+    <button id="ftPilot" class="secondary">Run pilot for cost estimate</button>
+    <button id="ftRun" class="primary">Screen all PDFs</button>
+  </div>
+  <div id="ftJob"></div>
+</section>
+
+<!-- ================================================================= COST -->
+<section class="panel" id="tab-cost">
+  <div class="card intro">
+    <h2>Estimate the cost of a full review from a small pilot</h2>
+    <ol class="small">
+      <li>Pick a model and write your criteria (tabs 1 and 2), then load your records (tab 3) and/or PDFs (tab 4).</li>
+      <li>Run a <b>pilot</b> on a random sample. ReviewCopilot records the real tokens the model used per article.</li>
+      <li>The pilot is projected to your full study with a 95% bootstrap interval, and re-priced for every other model so you can compare.</li>
+    </ol>
+    <p class="muted small">The pilot is real screening, so it costs real money (usually cents). Quick estimates make no API calls but guess the output length.</p>
+  </div>
+
+  <div class="grid two">
+    <div class="card">
+      <h3>Stage 1 · Title/abstract pilot</h3>
+      <div class="grid three">
+        <label>Pilot sample size <input id="taPilotN" type="number" min="1" value="30"></label>
+        <label>Records in full study <input id="taTargetN" type="number" min="1" placeholder="from file"></label>
+        <label>Random seed <input id="taSeed" type="number" value="2023"></label>
+      </div>
+      <div class="row">
+        <button class="primary" id="taPilot2">Run title/abstract pilot</button>
+        <button class="secondary" id="taQuick2">Quick estimate</button>
+      </div>
+      <div id="taPilotStatus" class="small"></div>
+    </div>
+    <div class="card">
+      <h3>Stage 2 · Full-text pilot</h3>
+      <div class="grid three">
+        <label>Pilot sample size <input id="ftPilotN" type="number" min="1" value="5"></label>
+        <label>Full texts in full study <input id="ftTargetN" type="number" min="1" placeholder="from stage 1"></label>
+        <label>Random seed <input id="ftSeed" type="number" value="2023"></label>
+      </div>
+      <div class="row">
+        <button class="primary" id="ftPilot2">Run full-text pilot</button>
+        <button class="secondary" id="ftQuick2">Quick estimate</button>
+      </div>
+      <div id="ftPilotStatus" class="small"></div>
+    </div>
+  </div>
+
+  <div id="costResults"></div>
+
+  <div class="card" id="wholeReview">
+    <h3>Whole-review estimate</h3>
+    <p class="muted small">Combines both stages. Values fill in from your pilots; you can edit any of them.</p>
+    <div class="grid four">
+      <label>Records to screen (title/abstract) <input id="wrN" type="number" min="0"></label>
+      <label>Cost per record ($) <input id="wrTaPer" type="number" min="0" step="0.00001"></label>
+      <label>Full texts to screen <input id="wrFtN" type="number" min="0"></label>
+      <label>Cost per full text ($) <input id="wrFtPer" type="number" min="0" step="0.0001"></label>
+      <label>Safety margin (%) <input id="wrMargin" type="number" min="0" value="20"></label>
+      <label>Number of runs (e.g. 2 for duplicate AI screening) <input id="wrRuns" type="number" min="1" value="1"></label>
+    </div>
+    <div id="wrOut" class="big-number"></div>
+  </div>
+</section>
+
+<!-- ================================================================= RUNS -->
+<section class="panel" id="tab-runs">
+  <div class="card">
+    <div class="row between"><h2>Runs in this session</h2><span class="muted small" id="resultsFolder"></span></div>
+    <div id="runsList" class="muted">No runs yet.</div>
+  </div>
+  <div id="runDetail"></div>
+</section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

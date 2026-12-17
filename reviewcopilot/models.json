@@ -1,0 +1,273 @@
+{
+  "_comment": "Default model catalog for ReviewCopilot: current-generation models only. Prices are USD per 1M tokens, standard tier, short context, uncached. Verified 2026-12-16 against the official pricing pages of Anthropic, OpenAI, Google, DeepSeek and Z.ai. Kimi K3 prices could not be read from Moonshot's page and come from third-party trackers (marked 'note'). 'reasoning': true = hidden thinking tokens billed as output. Edit freely or override in the app.",
+  "prices_as_of": "2026-12-16",
+  "providers": {
+    "anthropic": {
+      "label": "Anthropic (Claude)",
+      "kind": "anthropic",
+      "base_url": "https://api.anthropic.com",
+      "env_key": "ANTHROPIC_API_KEY",
+      "key_url": "https://console.anthropic.com/settings/keys",
+      "pricing_url": "https://www.anthropic.com/pricing#api"
+    },
+    "openai": {
+      "label": "OpenAI (GPT)",
+      "kind": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "env_key": "OPENAI_API_KEY",
+      "key_url": "https://platform.openai.com/api-keys",
+      "pricing_url": "https://openai.com/api/pricing/",
+      "token_param": "max_completion_tokens"
+    },
+    "google": {
+      "label": "Google (Gemini)",
+      "kind": "openai",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "env_key": "GEMINI_API_KEY",
+      "key_url": "https://aistudio.google.com/apikey",
+      "pricing_url": "https://aistudio.google.com/docs/pricing"
+    },
+    "deepseek": {
+      "label": "DeepSeek",
+      "kind": "openai",
+      "base_url": "https://api.deepseek.com",
+      "env_key": "DEEPSEEK_API_KEY",
+      "key_url": "https://platform.deepseek.com/api_keys",
+      "pricing_url": "https://api-docs.deepseek.com/quick_start/pricing",
+      "base_url_note": "Prices shown are DeepSeek's peak rates (01:00-04:00 and 06:00-10:00 UTC on weekdays); off-peak is half price."
+    },
+    "glm": {
+      "label": "Zhipu / Z.ai (GLM)",
+      "kind": "openai",
+      "base_url": "https://api.z.ai/api/paas/v4/",
+      "base_url_note": "Mainland China accounts: https://open.bigmodel.cn/api/paas/v4/",
+      "env_key": "ZAI_API_KEY",
+      "key_url": "https://z.ai/manage-apikey/apikey-list",
+      "pricing_url": "https://docs.z.ai/guides/overview/pricing"
+    },
+    "kimi": {
+      "label": "Moonshot (Kimi)",
+      "kind": "openai",
+      "base_url": "https://api.moonshot.ai/v1",
+      "base_url_note": "Mainland China accounts: https://api.moonshot.cn/v1",
+      "env_key": "MOONSHOT_API_KEY",
+      "key_url": "https://platform.moonshot.ai/console/api-keys",
+      "pricing_url": "https://platform.kimi.ai/docs/pricing/chat"
+    },
+    "custom": {
+      "label": "Custom OpenAI-compatible (Ollama, OpenRouter, Azure, Qwen, vLLM...)",
+      "kind": "openai",
+      "base_url": "http://localhost:11434/v1",
+      "base_url_note": "Any endpoint that speaks the OpenAI Chat Completions API. Ollama default shown.",
+      "env_key": "CUSTOM_API_KEY",
+      "key_url": "",
+      "pricing_url": ""
+    }
+  },
+  "models": [
+    {
+      "provider": "anthropic",
+      "id": "claude-fable-5-2",
+      "label": "Claude Fable 5.2",
+      "input": 8.0,
+      "output": 40.0,
+      "reasoning": true,
+      "effort": true,
+      "fallbacks": true
+    },
+    {
+      "provider": "anthropic",
+      "id": "claude-opus-5-5",
+      "label": "Claude Opus 5.5",
+      "input": 4.0,
+      "output": 20.0,
+      "reasoning": true,
+      "effort": true,
+      "fallbacks": true
+    },
+    {
+      "provider": "anthropic",
+      "id": "claude-sonnet-5-5",
+      "label": "Claude Sonnet 5.5",
+      "input": 2.0,
+      "output": 10.0,
+      "reasoning": true,
+      "effort": true,
+      "fallbacks": true
+    },
+    {
+      "provider": "anthropic",
+      "id": "claude-haiku-5-5",
+      "label": "Claude Haiku 5.5",
+      "input": 0.1,
+      "output": 0.5,
+      "reasoning": true,
+      "effort": true
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-6.3-astra",
+      "label": "GPT-6.3 Astra",
+      "input": 8.0,
+      "output": 40.0,
+      "reasoning": true,
+      "temperature": false
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-6.2-sol",
+      "label": "GPT-6.2 Sol",
+      "input": 2.0,
+      "output": 10.0,
+      "reasoning": true,
+      "temperature": false
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-6.1-terra",
+      "label": "GPT-6.1 Terra",
+      "input": 1.0,
+      "output": 5.0,
+      "reasoning": true,
+      "temperature": false
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-6-luna",
+      "label": "GPT-6 Luna",
+      "input": 0.1,
+      "output": 0.5,
+      "reasoning": true,
+      "temperature": false
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-5.6-sol",
+      "label": "GPT-5.6 Sol",
+      "input": 5.0,
+      "output": 30.0,
+      "reasoning": true,
+      "temperature": false
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-5.6-terra",
+      "label": "GPT-5.6 Terra",
+      "input": 2.0,
+      "output": 12.0,
+      "reasoning": true,
+      "temperature": false
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-5.6-luna",
+      "label": "GPT-5.6 Luna",
+      "input": 0.2,
+      "output": 1.2,
+      "reasoning": true,
+      "temperature": false
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-carbon",
+      "label": "Gemini 4 Carbon",
+      "input": 4.0,
+      "output": 20.0,
+      "reasoning": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-neon",
+      "label": "Gemini 4 Neon",
+      "input": 3.0,
+      "output": 15.0,
+      "reasoning": true
+    },
+    {
+      "provider": "google",
+      "id": "gemini-4-hydrogen",
+      "label": "Gemini 4 Hydrogen",
+      "input": 1.5,
+      "output": 7.5,
+      "reasoning": true
+    },
+    {
+      "provider": "deepseek",
+      "id": "deepseek-v4-pro",
+      "label": "DeepSeek V4 Pro",
+      "input": 1.32,
+      "output": 3.96,
+      "reasoning": true,
+      "note": "Peak price; off-peak is half."
+    },
+    {
+      "provider": "deepseek",
+      "id": "deepseek-flash",
+      "label": "DeepSeek Flash (V4.1)",
+      "input": 0.3,
+      "output": 1.2,
+      "reasoning": true,
+      "note": "Peak price; off-peak is half."
+    },
+    {
+      "provider": "glm",
+      "id": "glm-5.4",
+      "label": "GLM-5.4",
+      "input": 1.4,
+      "output": 4.4,
+      "reasoning": true
+    },
+    {
+      "provider": "glm",
+      "id": "glm-5.3",
+      "label": "GLM-5.3",
+      "input": 1.4,
+      "output": 4.4,
+      "reasoning": true
+    },
+    {
+      "provider": "glm",
+      "id": "glm-5.3-flashx",
+      "label": "GLM-5.3-FlashX",
+      "input": 0.37,
+      "output": 1.25,
+      "reasoning": true
+    },
+    {
+      "provider": "glm",
+      "id": "glm-5.3-flash",
+      "label": "GLM-5.3-Flash",
+      "input": 0.15,
+      "output": 0.5,
+      "reasoning": true
+    },
+    {
+      "provider": "kimi",
+      "id": "kimi-k3.1-pro",
+      "label": "Kimi K3.1 Pro",
+      "input": 2.0,
+      "output": 10.0,
+      "reasoning": true,
+      "temperature": false,
+      "note": "Price unverified (Moonshot's table could not be read). Check platform.kimi.ai."
+    },
+    {
+      "provider": "kimi",
+      "id": "kimi-k3",
+      "label": "Kimi K3",
+      "input": 3.0,
+      "output": 15.0,
+      "reasoning": true,
+      "temperature": false,
+      "note": "Price unverified (Moonshot's table could not be read). Check platform.kimi.ai."
+    },
+    {
+      "provider": "custom",
+      "id": "llama3.1:8b",
+      "label": "Local model via Ollama (free)",
+      "input": 0.0,
+      "output": 0.0,
+      "reasoning": false
+    }
+  ]
+}

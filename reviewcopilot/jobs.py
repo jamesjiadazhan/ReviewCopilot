@@ -1,0 +1,359 @@
+"""Background screening jobs (title/abstract and full text), including pilot
+runs used for cost estimation."""
+
+import csv
+import json
+import os
+import random
+import threading
+import time
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+
+from . import costs, llm, screening
+from .frameworks import resolve_elements
+
+JOBS = {}
+_JOBS_LOCK = threading.Lock()
+
+
+class Job:
+    def __init__(self, kind, cfg, settings, out_root):
+        self.id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        self.kind = kind                    # "ta" or "ft"
+        self.cfg = cfg                      # llm.ModelConfig
+        self.settings = settings
+        self.pilot = bool(settings.get("pilot"))
+        self.name = settings.get("name") or ("pilot" if self.pilot else "run")
+        self.status = "queued"
+        self.message = ""
+        self.total = 0
+        self.done = 0
+        self.ai_total = 0
+        self.ai_done = 0
+        self.rows = []                      # final output rows
+        self.units = []                     # per-record usage, for cost stats
+        self.errors = []
+        self.log = []
+        self.in_tokens = 0
+        self.out_tokens = 0
+        self.cost = 0.0
+        self.started = time.time()
+        self.finished = None
+        self.cancel = threading.Event()
+        self.out_dir = os.path.join(out_root, self.id)
+        self.lock = threading.Lock()
+        self.summary = None
+
+    def add_log(self, msg):
+        with self.lock:
+            self.log.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            self.log = self.log[-300:]
+
+    def add_usage(self, res):
+        with self.lock:
+            self.in_tokens += res.input_tokens
+            self.out_tokens += res.output_tokens
+            self.cost += self.cfg.cost(res.input_tokens, res.output_tokens)
+
+    def snapshot(self, full=False):
+        with self.lock:
+            elapsed = (self.finished or time.time()) - self.started
+            d = {
+                "id": self.id, "kind": self.kind, "pilot": self.pilot, "name": self.name,
+                "status": self.status, "message": self.message,
+                "total": self.total, "done": self.done,
+                "ai_total": self.ai_total, "ai_done": self.ai_done,
+                "in_tokens": self.in_tokens, "out_tokens": self.out_tokens,
+                "cost": round(self.cost, 6), "elapsed": round(elapsed, 1),
+                "model": self.cfg.model, "provider": self.cfg.provider,
+                "n_errors": len(self.errors), "log": self.log[-40:],
+                "summary": self.summary,
+            }
+            if full:
+                d["rows"] = self.rows
+                d["errors"] = self.errors
+            return d
+
+
+def start_job(kind, cfg, settings, data, out_root):
+    job = Job(kind, cfg, settings, out_root)
+    with _JOBS_LOCK:
+        JOBS[job.id] = job
+    target = _run_ta if kind == "ta" else _run_ft
+    t = threading.Thread(target=_guard, args=(job, target, data), daemon=True)
+    t.start()
+    return job
+
+
+def _guard(job, target, data):
+    job.status = "running"
+    final, message = "done", ""
+    try:
+        target(job, data)
+        if job.cancel.is_set():
+            final, message = "cancelled", "Cancelled; partial results were saved."
+    except Exception as e:  # noqa: BLE001
+        final, message = "error", str(e)
+        job.add_log("ERROR: " + str(e))
+        traceback.print_exc()
+    job.finished = time.time()
+    job.status_pending = final
+    try:
+        _finalize(job)
+    except Exception as e:  # noqa: BLE001
+        job.add_log("Could not write output files: " + str(e))
+        traceback.print_exc()
+    # Only report the final status once the summary and files exist, so the
+    # UI never sees a finished job without its results.
+    with job.lock:
+        job.message = message
+        job.status = final
+
+
+# ----------------------------------------------------- title / abstract
+
+def _run_ta(job, data):
+    s = job.settings
+    rows, cols = data["rows"], data["cols"]
+    elements = resolve_elements(s["framework"], s.get("custom_elements"))
+    job.elements = elements
+
+    if job.pilot:
+        n = min(int(s.get("pilot_n", 30)), len(rows))
+        rng = random.Random(int(s.get("seed", 2023)))
+        idx = sorted(rng.sample(range(len(rows)), n))
+        rows = [rows[i] for i in idx]
+        job.add_log(f"Pilot: random sample of {n} of {len(data['rows'])} records (seed {s.get('seed', 2023)}).")
+
+    to_screen, pre_excluded = screening.build_ta_records(rows, cols, s)
+    job.total = len(rows)
+    job.ai_total = len(to_screen)
+    job.add_log(f"{len(pre_excluded)} record(s) excluded before AI (title keywords / abstract length); "
+                f"{len(to_screen)} sent to {job.cfg.model}.")
+
+    results = {}
+    for rec in pre_excluded:
+        results[rec["id"]] = _ta_row(rec, elements, {"Decision": "Exclude", "Rationale": rec["pre_ai_reason"]},
+                                     stage="Pre-AI")
+        job.units.append({"id": rec["id"], "in": 0, "out": 0, "cost": 0.0, "decision": "Exclude", "ai": False})
+    job.done = len(pre_excluded)
+
+    batch_size = max(1, int(s.get("batch_size", 2)))
+    batches = [to_screen[i:i + batch_size] for i in range(0, len(to_screen), batch_size)]
+    workers = max(1, min(int(s.get("workers", 4)), 16))
+
+    def work(batch):
+        return _screen_batch(job, batch, elements, s)
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(work, b) for b in batches]
+            for fut in as_completed(futures):
+                for rec, out, usage in fut.result():
+                    if out.get("_cancelled"):
+                        results[rec["id"]] = _ta_row(rec, elements, {"Rationale": "Run was cancelled before this record was screened."},
+                                                     stage="Not screened")
+                        continue
+                    results[rec["id"]] = _ta_row(rec, elements, out, stage="AI" if usage else "Error")
+                    job.units.append({"id": rec["id"], "in": usage[0] if usage else 0,
+                                      "out": usage[1] if usage else 0,
+                                      "cost": usage[2] if usage else 0.0,
+                                      "decision": screening.normalize_decision(out.get("Decision")) if usage else "Error",
+                                      "ai": bool(usage), "error": not usage})
+                    with job.lock:
+                        job.done += 1
+                        job.ai_done += 1
+    finally:
+        # keep input order (also runs on error/cancel so partial results are saved)
+        job.rows = [results[r["id"]] for r in sorted(pre_excluded + to_screen, key=lambda r: r["row"])
+                    if r["id"] in results]
+
+
+def _ta_row(rec, elements, out, stage):
+    row = {"id": rec["id"], "title": rec["title"], "abstract": rec["abstract"]}
+    for key, _, _ in elements:
+        row[key] = out.get(key, "")
+    row["AI_Decision"] = (screening.normalize_decision(out.get("Decision")) if stage in ("AI", "Pre-AI")
+                          else ("Not screened" if stage == "Not screened" else "Error"))
+    row["AI_Rationale"] = out.get("Rationale", "")
+    row["Stage"] = stage
+    if "human" in rec:
+        row["Human_Decision"] = rec["human"]
+    return row
+
+
+def _screen_batch(job, batch, elements, s, depth=0):
+    """Screen one batch. Returns [(record, output_dict, (in,out,cost) | None)].
+
+    Retries up to max_retries times; records the model skipped or mangled are
+    retried one at a time (mirrors the original script's shrinking batches)."""
+    if job.cancel.is_set():
+        return [(r, {"_cancelled": True}, None) for r in batch]
+    max_retries = int(s.get("max_retries", 3))
+    prompt = screening.ta_prompt(batch, elements, s["framework"], s.get("criteria", {}), s)
+    last_err = ""
+    for attempt in range(1, max_retries + 1):
+        if job.cancel.is_set():
+            break
+        try:
+            res = llm.complete(job.cfg, screening.SYSTEM_PROMPT, prompt)
+            job.add_usage(res)
+            cost = job.cfg.cost(res.input_tokens, res.output_tokens)
+            items = screening.results_list(screening.parse_json_response(res.text))
+            by_id = {str(it.get("id", "")).strip(): it for it in items if isinstance(it, dict)}
+            if len(batch) == 1 and len(items) == 1 and batch[0]["id"] not in by_id:
+                by_id = {batch[0]["id"]: items[0]}
+            matched = [r for r in batch if r["id"] in by_id]
+            missing = [r for r in batch if r["id"] not in by_id]
+            share = len(matched) or 1
+            out = [(r, by_id[r["id"]], (res.input_tokens / share, res.output_tokens / share, cost / share))
+                   for r in matched]
+            if missing:
+                job.add_log(f"Model skipped {len(missing)} id(s) in a batch; retrying them individually.")
+                for r in missing:
+                    out.extend(_screen_batch(job, [r], elements, s, depth + 1) if depth < 2
+                               else [(r, {"Rationale": "Model did not return this id."}, None)])
+            return out
+        except llm.LLMError as e:
+            job.cancel.set()
+            job.errors.append({"ids": [r["id"] for r in batch], "error": str(e)})
+            job.add_log(f"Stopping: {e}")
+            raise
+        except Exception as e:  # noqa: BLE001
+            last_err = f"{type(e).__name__}: {e}"
+            job.errors.append({"ids": [r["id"] for r in batch], "attempt": attempt, "error": last_err})
+            job.add_log(f"Batch of {len(batch)} failed (attempt {attempt}/{max_retries}): {last_err[:200]}")
+            time.sleep(min(2 ** attempt, 20))
+    if len(batch) > 1 and depth < 2 and not job.cancel.is_set():
+        job.add_log(f"Splitting a failing batch of {len(batch)} into single articles.")
+        out = []
+        for r in batch:
+            out.extend(_screen_batch(job, [r], elements, s, depth + 1))
+        return out
+    if not last_err:
+        return [(r, {"_cancelled": True}, None) for r in batch]
+    return [(r, {"Rationale": f"Not completed: {last_err}"}, None) for r in batch]
+
+
+# ------------------------------------------------------------ full text
+
+def _run_ft(job, data):
+    s = job.settings
+    elements = resolve_elements(s["framework"], s.get("custom_elements"))
+    job.elements = elements
+    paths = list(data["paths"])
+    if job.pilot:
+        n = min(int(s.get("pilot_n", 5)), len(paths))
+        rng = random.Random(int(s.get("seed", 2023)))
+        paths = sorted(rng.sample(paths, n))
+        job.add_log(f"Pilot: random sample of {n} of {len(data['paths'])} PDFs.")
+    job.total = job.ai_total = len(paths)
+    workers = max(1, min(int(s.get("workers", 2)), 8))
+    max_retries = int(s.get("max_retries", 3))
+    results = {}
+
+    def work(path):
+        name = os.path.basename(path)
+        base = {"file_name": name, "title": ""}
+        if job.cancel.is_set():
+            return path, {**base, "AI_Decision": "Not screened", "AI_Rationale": "Run was cancelled before this article was screened."}, "cancelled"
+        try:
+            text, pages, notes = screening.prepare_full_text(path, s)
+        except Exception as e:  # noqa: BLE001
+            return path, {**base, "AI_Decision": "Error", "AI_Rationale": f"Could not read PDF: {e}"}, None
+        prompt = screening.ft_prompt(name, text, elements, s["framework"], s.get("criteria", {}), s)
+        last = ""
+        for attempt in range(1, max_retries + 1):
+            if job.cancel.is_set():
+                break
+            try:
+                res = llm.complete(job.cfg, screening.SYSTEM_PROMPT, prompt)
+                job.add_usage(res)
+                items = screening.results_list(screening.parse_json_response(res.text))
+                out = items[0] if items else {}
+                row = {"file_name": name, "title": out.get("title", "")}
+                for key, _, _ in elements:
+                    row[key] = out.get(key, "")
+                row["AI_Decision"] = screening.normalize_decision(out.get("Decision"))
+                row["AI_Rationale"] = out.get("Rationale", "")
+                row["Pages"] = pages
+                row["Text_notes"] = "; ".join(notes)
+                return path, row, (res.input_tokens, res.output_tokens,
+                                   job.cfg.cost(res.input_tokens, res.output_tokens))
+            except llm.LLMError as e:
+                job.cancel.set()
+                job.add_log(f"Stopping: {e}")
+                job.errors.append({"file": name, "error": str(e)})
+                raise
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+                job.errors.append({"file": name, "attempt": attempt, "error": last})
+                job.add_log(f"{name} failed (attempt {attempt}/{max_retries}): {last[:200]}")
+                time.sleep(min(2 ** attempt, 20))
+        if not last:
+            return path, {**base, "AI_Decision": "Not screened", "AI_Rationale": "Run was cancelled before this article was screened.",
+                          "Text_notes": "; ".join(notes)}, "cancelled"
+        return path, {**base, "AI_Decision": "Error", "AI_Rationale": f"Not completed: {last}",
+                      "Text_notes": "; ".join(notes)}, None
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(work, p) for p in paths]
+            for fut in as_completed(futures):
+                path, row, usage = fut.result()
+                results[path] = row
+                if usage == "cancelled":
+                    continue
+                job.units.append({"id": row["file_name"], "in": usage[0] if usage else 0,
+                                  "out": usage[1] if usage else 0, "cost": usage[2] if usage else 0.0,
+                                  "decision": row.get("AI_Decision", ""), "ai": bool(usage),
+                                  "error": not usage})
+                with job.lock:
+                    job.done += 1
+                    job.ai_done += 1
+                job.add_log(f"{row['file_name']}: {row.get('AI_Decision')}")
+    finally:
+        job.rows = [results[p] for p in paths if p in results]
+
+
+# ------------------------------------------------------------- outputs
+
+def _write_csv(path, rows):
+    if not rows:
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            f.write("")
+        return
+    cols = []
+    for r in rows:
+        for k in r:
+            if k not in cols:
+                cols.append(k)
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _finalize(job):
+    os.makedirs(job.out_dir, exist_ok=True)
+    s = job.settings
+    job.summary = costs.job_summary(job)
+    if s.get("human_include_values") and any("Human_Decision" in r for r in job.rows):
+        from .metrics import agreement
+        job.summary["agreement"] = agreement(job.rows, s["human_include_values"])
+    prefix = "pilot_" if job.pilot else ""
+    stage = "title_abstract" if job.kind == "ta" else "full_text"
+    _write_csv(os.path.join(job.out_dir, f"{prefix}{stage}_results.csv"), job.rows)
+    _write_csv(os.path.join(job.out_dir, f"{prefix}{stage}_errors.csv"),
+               [{k: (", ".join(v) if isinstance(v, list) else v) for k, v in e.items()} for e in job.errors])
+    _write_csv(os.path.join(job.out_dir, f"{prefix}{stage}_usage_per_record.csv"), job.units)
+    safe_settings = {k: v for k, v in s.items() if k not in ("api_key",)}
+    with open(os.path.join(job.out_dir, "run_config.json"), "w", encoding="utf-8") as f:
+        json.dump({"job_id": job.id, "kind": job.kind, "pilot": job.pilot,
+                   "status": getattr(job, "status_pending", job.status),
+                   "model": job.cfg.public(), "settings": safe_settings, "summary": job.summary},
+                  f, indent=2, default=str)
+    job.add_log(f"Saved results to {job.out_dir}")

@@ -1,0 +1,116 @@
+# Using ReviewCopilot from an AI agent
+
+ReviewCopilot can be driven entirely from the command line or over HTTP, so coding agents (Claude Code, Codex, Cursor, etc.) and scripts can screen articles and estimate costs without the browser.
+
+- **CLI**: `./reviewcopilot.sh <command>` (macOS/Linux) or `reviewcopilot.bat <command>` (Windows), or `python -m reviewcopilot <command>` inside the virtualenv. The first run creates `.venv` and installs the dependencies.
+- **Output contract**: every command prints exactly **one JSON document on stdout**; progress messages go to stderr (`--quiet` turns them off). Exit codes: `0` success, `1` API/runtime error, `2` bad arguments, `3` `--max-cost` exceeded (nothing was spent).
+- **API keys**: put them in environment variables, never in prompts or files that get committed: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `ZAI_API_KEY`, `MOONSHOT_API_KEY`, `CUSTOM_API_KEY`. `models` reports which ones are set.
+
+## Recommended workflow
+
+```bash
+# 1. Discover models (with prices) and frameworks
+./reviewcopilot.sh models --provider openai
+./reviewcopilot.sh frameworks
+
+# 2. Look at the records file: columns, guessed mapping, human-decision values
+./reviewcopilot.sh inspect --input records.csv
+
+# 3. Write the eligibility criteria (template -> fill in the <...> placeholders)
+./reviewcopilot.sh init-criteria --framework PICOTSS -o criteria.json
+
+# 4. Free estimate (no API calls), then a paid pilot on a random sample
+./reviewcopilot.sh estimate --stage ta --input records.csv --criteria criteria.json --provider openai --model gpt-6-luna
+./reviewcopilot.sh screen   --stage ta --input records.csv --criteria criteria.json --provider openai --model gpt-6-luna \
+    --pilot 30 --target-n 12000 --max-cost 1
+
+# 5. Full run (always set --max-cost as a guard)
+./reviewcopilot.sh screen --stage ta --input records.csv --criteria criteria.json --provider openai --model gpt-6-luna --max-cost 20
+
+# 6. Full-text stage on a folder of PDFs (searched recursively)
+./reviewcopilot.sh screen --stage ft --pdf-dir ./pdfs --criteria criteria.json --provider openai --model gpt-6-luna --pilot 5
+
+# 7. Re-project a saved pilot to a different study size
+./reviewcopilot.sh project --run workspace/results/<job_id> --target-n 20000 --all-models
+```
+
+## Commands
+
+| Command | Purpose | Key options |
+|---|---|---|
+| `models` | Providers, models, prices (USD per 1M tokens), which key env vars are set | `--provider` |
+| `frameworks` | All frameworks and their element keys | |
+| `init-criteria` | Criteria JSON template | `--framework`, `--element` (for `CUSTOM`, repeatable), `-o` |
+| `inspect` | CSV columns, guessed id/title/abstract/human columns, human-decision value counts | `--input`, `--human-col` |
+| `estimate` | Quick cost estimate, **no API calls** (≈4 chars/token, assumed output length) | stage/data/criteria options, `--provider --model`, `--target-n`, `--out-tokens`, `--all-models` |
+| `screen` | Screen everything, or a random pilot with `--pilot N` | see below |
+| `project` | Re-project a pilot's measured cost to another study size | `--run DIR`, `--target-n`, `--all-models` |
+| `serve` | Start the web app | `--port`, `--no-browser` |
+
+### `screen` options
+- **Stage and data:** `--stage ta|ft`.
+  - `ta` takes `--input CSV`, with optional `--id-col`, `--title-col`, `--abstract-col`, `--exclude-keywords "a,b"` (`""` for none), `--min-words`, `--max-words` and `--batch-size`.
+  - `ft` takes `--pdf-dir DIR`, with optional `--max-chars` and `--keep-references`.
+- **Criteria:** `--criteria FILE`, or `--framework X` with `--criterion Element="text"` (repeatable). Optional: `--additional`, `--strict` (turns off "include when unclear"), `--missing-threshold N`.
+- **Model:** `--provider`, `--model`, plus optional `--effort low|medium|high`, `--base-url`, `--input-price`, `--output-price`, `--max-output-tokens`.
+- **Agreement with humans:** `--human-col COL --human-include VALUE [--human-include VALUE2]`.
+- **Run control:** `--pilot N`, `--target-n N`, `--seed`, `--workers`, `--max-retries`, `--max-cost USD`, `--out DIR`, `--name` and `--quiet`.
+
+The result JSON contains:
+- **Run identity:** `status`, `job_id` and `results_dir`.
+- **`files`:** paths to `*_results.csv`, `*_errors.csv`, `*_usage_per_record.csv` and `run_config.json`.
+- **`summary`:**
+  - Counts and spend: `n_records`, `n_include`, `include_rate`, `cost`, `cost_per_record` and the token totals.
+  - `agreement`: sensitivity, specificity, PPV, NPV, F1 and workload saved, when human decisions were given.
+  - `projection` (pilots only): projected cost with a 95% bootstrap CI, time, expected includes, and `by_model`, which re-prices the measured tokens for every catalog model.
+
+Output columns in the results CSV: the identifiers, one column per framework element (what the model extracted), `AI_Decision` (`Include`/`Exclude`/`Error`/`Not screened`), `AI_Rationale`, and for title/abstract `Stage` (`Pre-AI` = excluded by keyword/length rules at no cost) plus `Human_Decision` if given.
+
+### Criteria file format
+```json
+{
+  "framework": "PICOTSS",
+  "criteria": {
+    "Population": "Include adults ... Exclude ...",
+    "Intervention": "...", "Comparison": "...", "Outcome": "...",
+    "Timing": "...", "Setting": "...", "Study_design": "..."
+  },
+  "additional_criteria": "English-language, human studies only",
+  "inclusive": true,
+  "missing_threshold": 2
+}
+```
+Element keys come from `frameworks` (e.g. PICOS uses `Study_type`, PICOTSS uses `Study_design`). For a custom framework use `"framework": "CUSTOM", "custom_elements": ["Population", "Language", ...]`; keys are the labels with non-alphanumerics replaced by `_`. Leave an element empty to leave it unrestricted.
+
+## HTTP API (when the web app is running)
+
+Start with `./reviewcopilot.sh serve --no-browser` (default `http://127.0.0.1:5050`). All bodies are JSON unless noted.
+
+| Method & path | Body / query | Returns |
+|---|---|---|
+| `GET /api/catalog` | – | providers, models, prices |
+| `GET /api/frameworks` | – | frameworks, default exclusion keywords |
+| `POST /api/test-connection` | model object | tokens + cost of a tiny call |
+| `POST /api/upload/csv` | multipart `file` | `upload_id`, columns, guesses |
+| `POST /api/pdf-folder` | `{"path": "/abs/folder"}` | `upload_id`, `n_files` |
+| `POST /api/upload/pdfs` | multipart `files` (repeat) | `upload_id`, `n_files` |
+| `POST /api/estimate/quick` | `{kind, settings, model, target_n}` | quick estimate |
+| `POST /api/jobs` | `{kind: "ta"|"ft", settings, model}` | `job_id` |
+| `GET /api/jobs/<id>[?full=1]` | – | status, progress, cost, summary (+ rows) |
+| `POST /api/jobs/<id>/cancel` | – | ok |
+| `GET /api/jobs/<id>/files`, `/download/<name>` | – | result files |
+| `POST /api/estimate/reproject` | `{job_id, target_n}` | new projection |
+
+The model object is `{"provider": "openai", "model": "gpt-6-luna", "effort": "low"}`, plus `api_key`, `base_url`, `input_price` and `output_price` if you need them. If `api_key` is omitted, the server uses the provider's environment variable.
+
+The `settings` object contains:
+- `upload_id`, `framework`, `criteria` and `custom_elements`.
+- For title/abstract: `columns` (`{"id","title","abstract","human"}`), `human_include_values`, `exclusion_keywords`, `batch_size` and `workers`.
+- For full text: `max_chars` and `strip_references`.
+- For a pilot: `pilot: true`, `pilot_n`, `target_n` and `seed`.
+
+## Notes for agents
+- Run a pilot before a full run, and always pass `--max-cost`. Reasoning models bill hidden thinking tokens as output, so only a pilot measures their real cost.
+- The CLI never prints API keys, and `run_config.json` never contains them.
+- Prices come from `reviewcopilot/models.json`. Pass `--input-price`/`--output-price` to override them for one run, or edit the file.
+- AI screening is a second reviewer, not a replacement. Report agreement metrics from a human-labelled sample when describing results.

@@ -1,0 +1,13 @@
+{
+ "framework": "PICOS",
+ "criteria": {
+  "Population": "Adults who are either generally healthy (i.e., without any diagnosed chronic conditions) or at-risk for chronic disease (i.e., those with metabolic syndrome, obesity, mild hypercholesterolemia, prediabetes, or hypertension). Exclude studies conducted in non-human subjects, pregnant or lactating women, and individuals with diagnosed chronic diseases except obesity and hypertension.",
+  "Intervention": "Any interventions that involve the consumption of 100 percent orange juice, including a specified orange variety (e.g., mandarin, bergamot, satsuma, etc.). Studies will be excluded if there is a lack of information to infer 100% orange juice was used (e.g., studies stating only that orange juice or fruit juice was used) or if the intervention is described as being a mixed fruit beverage or orange juice with something added or removed (e.g., orange juice from concentrate, orange juice powder added to water, or orange juice with hesperidin added).",
+  "Comparison": "Comparisons can include no intervention, consumption of a different type of beverage (e.g., water, soda), or consumption of a different quantity or type of fruit juice.",
+  "Outcome": "Any assessments of oxidative stress or inflammatory markers, including but not limited to Cytokines such as TNFa, IL-1, IL-6, and C-reactive protein, Toll-like receptors and transcription nuclear factors such as NFKB, cyclooxygenase-2, and lipopolysaccharides, glucose, insulin, lipids, and blood pressure.",
+  "Study_type": "Randomized controlled trials, Non-randomized controlled trials including quasi-experimental, crossover, and controlled before-and-after studies, Uncontrolled trials (e.g., single arm studies), prospective cohort studies and nested case-control (or case-cohort) studies."
+ },
+ "additional_criteria": "",
+ "inclusive": true,
+ "missing_threshold": 2
+}

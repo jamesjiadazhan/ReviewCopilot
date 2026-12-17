@@ -1,0 +1,624 @@
+/* ReviewCopilot front end (no build step, no external libraries). */
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const S = {
+  catalog: null, frameworks: [], fw: "PICOS",
+  csv: null, pdf: null,
+  taPilot: null, ftPilot: null,     // latest pilot (or quick) summaries for the whole-review card
+  priceOverrides: {}, jobs: {},
+  provider: null, keys: {},          // provider whose fields are on screen; session-only API keys
+};
+
+// ------------------------------------------------------------ utilities
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("rc." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("rc." + k, JSON.stringify(v)); } catch { /* ignore */ } },
+  del(k) { try { localStorage.removeItem("rc." + k); } catch { /* ignore */ } },
+};
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function money(x) {
+  if (x === null || x === undefined || isNaN(x)) return "–";
+  if (x === 0) return "$0";
+  if (x < 0.01) return "$" + x.toFixed(5);
+  if (x < 1) return "$" + x.toFixed(4);
+  if (x < 100) return "$" + x.toFixed(2);
+  return "$" + Math.round(x).toLocaleString();
+}
+function num(x, d = 0) { return (x === null || x === undefined || isNaN(x)) ? "–" : Number(x).toLocaleString(undefined, { maximumFractionDigits: d }); }
+function pct(x) { return (x === null || x === undefined) ? "–" : (100 * x).toFixed(1) + "%"; }
+function dur(sec) {
+  if (!sec && sec !== 0) return "–";
+  if (sec < 90) return Math.round(sec) + " s";
+  if (sec < 5400) return Math.round(sec / 60) + " min";
+  return (sec / 3600).toFixed(1) + " h";
+}
+function toast(msg, isErr = false) {
+  const t = $("toast"); t.textContent = msg; t.className = "toast" + (isErr ? " error" : "");
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add("hidden"), isErr ? 7000 : 3500);
+}
+async function api(path, opts = {}) {
+  const init = { method: opts.method || (opts.body || opts.form ? "POST" : "GET"), headers: {} };
+  if (opts.form) init.body = opts.form;
+  else if (opts.body) { init.body = JSON.stringify(opts.body); init.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(path, init);
+  let data; try { data = await r.json(); } catch { data = {}; }
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+function busy(btn, on, label) {
+  if (!btn) return;
+  if (on) { btn.dataset.label = btn.textContent; btn.disabled = true; if (label) btn.textContent = label; }
+  else { btn.disabled = false; if (btn.dataset.label) btn.textContent = btn.dataset.label; }
+}
+
+// ----------------------------------------------------------------- tabs
+function showTab(name) {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
+  store.set("tab", name);
+}
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+// ---------------------------------------------------------------- model
+function modelsFor(provider) { return S.catalog.models.filter((m) => m.provider === provider); }
+function currentModelId() { return $("modelSelect").value === "__custom" ? $("customModel").value.trim() : $("modelSelect").value; }
+function catalogModel(provider, id) { return S.catalog.models.find((m) => m.provider === provider && m.id === id); }
+function keyStoreName(p) { return "key." + p; }
+
+function fillProviders() {
+  const sel = $("provider");
+  sel.innerHTML = Object.entries(S.catalog.providers).map(([k, p]) => `<option value="${k}">${esc(p.label)}</option>`).join("");
+  sel.value = store.get("provider", "openai");
+  onProvider(true);
+}
+function onProvider(initial = false) {
+  const p = $("provider").value;
+  const info = S.catalog.providers[p];
+  const ms = modelsFor(p);
+  $("modelSelect").innerHTML = ms.map((m) => `<option value="${esc(m.id)}">${esc(m.label)} — ${esc(m.id)}</option>`).join("")
+    + `<option value="__custom">Other model ID…</option>`;
+  const saved = store.get("model." + p, ms[0] ? ms[0].id : "__custom");
+  const custom = store.get("customModel." + p, "");
+  $("customModel").value = custom;
+  if (ms.some((m) => m.id === saved)) $("modelSelect").value = saved;
+  else if (saved === "__custom" && custom) $("modelSelect").value = "__custom";
+  else $("modelSelect").value = ms[0] ? ms[0].id : "__custom";
+  $("baseUrl").value = store.get("baseUrl." + p, info.base_url);
+  $("baseUrlNote").textContent = info.base_url_note || "";
+  $("pricingLink").href = info.pricing_url || "#";
+  $("keyHint").innerHTML = (info.env_key_set ? `(using ${esc(info.env_key)} from your environment if left blank)` : `(or set ${esc(info.env_key)})`)
+    + (info.key_url ? ` · <a href="${esc(info.key_url)}" target="_blank" rel="noopener">get a key</a>` : "");
+  $("apiKey").value = S.keys[p] ?? store.get(keyStoreName(p), "");
+  S.provider = p;
+  if (!initial) store.set("provider", p);
+  onModel(initial);
+}
+function onModel(initial = false) {
+  const p = $("provider").value;
+  $("customModelWrap").classList.toggle("hidden", $("modelSelect").value !== "__custom");
+  const id = currentModelId();
+  if (!initial) { store.set("model." + p, $("modelSelect").value); store.set("customModel." + p, $("customModel").value.trim()); }
+  const m = catalogModel(p, id);
+  const ov = S.priceOverrides[`${p}:${id}`] || {};
+  $("priceIn").value = ov.input ?? (m ? m.input : 0);
+  $("priceOut").value = ov.output ?? (m ? m.output : 0);
+  $("reasoningNote").innerHTML = (m && m.reasoning
+    ? `<span class="tag">reasoning model</span> Hidden "thinking" tokens are billed as output, so output cost varies between articles. Run a pilot for a reliable estimate.`
+    : (m ? "" : `<span class="tag">custom model</span> Enter its prices above so cost estimates are correct.`))
+    + (m && (m.temperature === false || m.provider === "anthropic")
+      ? `<br><span class="tag">temperature</span> ${m.provider === "anthropic"
+          ? "This model only runs at its default temperature, so the Temperature setting is not sent."
+          : "This model uses your Temperature setting only when Reasoning effort is “None” (Advanced)."}` : "")
+    + (m && m.note ? `<br><span class="tag">note</span> ${esc(m.note)}` : "");
+  updatePill();
+}
+function updatePill() {
+  const p = S.catalog.providers[$("provider").value];
+  $("modelPill").textContent = `${p.label.split(" (")[0]} · ${currentModelId() || "no model"}`;
+}
+function savePriceFromInputs() {
+  const key = `${$("provider").value}:${currentModelId()}`;
+  S.priceOverrides[key] = { input: parseFloat($("priceIn").value) || 0, output: parseFloat($("priceOut").value) || 0 };
+  store.set("priceOverrides", S.priceOverrides);
+  renderPriceTable();
+}
+function renderPriceTable() {
+  const rows = S.catalog.models.map((m) => {
+    const key = `${m.provider}:${m.id}`; const ov = S.priceOverrides[key] || {};
+    return `<tr><td>${esc(S.catalog.providers[m.provider].label.split(" (")[0])}</td><td>${esc(m.label)}</td>
+      <td><input type="number" step="0.01" min="0" data-k="${esc(key)}" data-f="input" value="${ov.input ?? m.input}"></td>
+      <td><input type="number" step="0.01" min="0" data-k="${esc(key)}" data-f="output" value="${ov.output ?? m.output}"></td></tr>`;
+  }).join("");
+  $("priceTable").innerHTML = `<tr><th>Provider</th><th>Model</th><th>Input $/1M</th><th>Output $/1M</th></tr>${rows}`;
+  $("priceTable").querySelectorAll("input").forEach((inp) => inp.addEventListener("change", () => {
+    const k = inp.dataset.k; const m = S.catalog.models.find((x) => `${x.provider}:${x.id}` === k);
+    S.priceOverrides[k] = S.priceOverrides[k] || { input: m.input, output: m.output };
+    S.priceOverrides[k][inp.dataset.f] = parseFloat(inp.value) || 0;
+    store.set("priceOverrides", S.priceOverrides);
+    if (k === `${$("provider").value}:${currentModelId()}`) onModel(true);
+  }));
+}
+function modelPayload() {
+  const p = $("provider").value;
+  return {
+    provider: p, model: currentModelId(), api_key: $("apiKey").value.trim(), base_url: $("baseUrl").value.trim(),
+    temperature: $("temperature").value, effort: $("effort").value, max_output_tokens: $("maxTokens").value,
+    input_price: $("priceIn").value, output_price: $("priceOut").value,
+  };
+}
+// Save the fields that are on screen under the provider they belong to (S.provider),
+// which is not yet updated when the provider dropdown has just changed.
+function persistModelFields() {
+  const p = S.provider || $("provider").value;
+  const key = $("apiKey").value.trim();
+  S.keys[p] = key;
+  if ($("rememberKey").checked) {
+    Object.entries(S.keys).forEach(([k, v]) => (v ? store.set(keyStoreName(k), v) : store.del(keyStoreName(k))));
+  } else {
+    Object.keys(S.catalog.providers).forEach((k) => store.del(keyStoreName(k)));
+  }
+  store.set("rememberKey", $("rememberKey").checked);
+  const base = $("baseUrl").value.trim();
+  if (base && base !== S.catalog.providers[p].base_url) store.set("baseUrl." + p, base); else store.del("baseUrl." + p);
+  store.set("adv", { temperature: $("temperature").value, effort: $("effort").value, maxTokens: $("maxTokens").value });
+}
+
+// ----------------------------------------------------------- frameworks
+const EXAMPLE = {
+  framework: "PICOS",
+  criteria: {
+    Population: "Include adult hospitalized critical care patients with any diagnosis (disease or condition) who are being fed by enteral nutrition. Exclude: patients who are not hospitalized critical care, pregnant or lactating women, cancer patients, inflammatory bowel disease (IBD, ulcerative colitis, Crohn's disease, colostomy), renal or kidney disease/failure patients.",
+    Intervention: "Include enteral nutrition formulations with any dietary fiber, including prebiotics, probiotics, synbiotics, fiber (soluble and insoluble, including beta-glucan), and multi-fiber formulas. Exclude enteral nutrition with no fiber, prebiotics, probiotics, or synbiotics. Exclude prebiotics, probiotics, synbiotics, or fiber alone.",
+    Comparison: "Include most comparisons. Exclude studies with no comparator and fiber-based placebo (e.g., inulin).",
+    Outcome: "Any adverse events or any health-related outcomes.",
+    Study_type: "Randomized controlled trials, non-randomized controlled trials (including quasi-experimental and controlled before-and-after studies), uncontrolled trials, Mendelian randomization studies, cohort studies, case-control and nested case-control studies, case reports/case studies, cross-sectional studies, meta-analyses, systematic reviews.",
+  },
+};
+function fwDef(key) { return S.frameworks.find((f) => f.key === key); }
+function currentElements() {
+  if (S.fw === "CUSTOM") {
+    const seen = new Set();
+    return $("customElements").value.split("\n").map((s) => s.trim()).filter(Boolean).map((label) => {
+      const base = label.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "") || "Element";
+      let key = base, i = 2;
+      while (seen.has(key)) key = `${base}_${i++}`;   // same rule as frameworks.resolve_elements
+      seen.add(key);
+      return { key, letter: label[0].toUpperCase(), label };
+    });
+  }
+  return fwDef(S.fw).elements;
+}
+function renderFrameworks() {
+  $("fwGrid").innerHTML = S.frameworks.map((f) => `<button class="fw ${f.key === S.fw ? "active" : ""}" data-k="${f.key}"><b>${esc(f.name)}</b><span>${esc(f.use)}</span></button>`).join("");
+  $("fwGrid").querySelectorAll(".fw").forEach((b) => b.addEventListener("click", () => { saveCriteria(); S.fw = b.dataset.k; store.set("fw", S.fw); renderFrameworks(); }));
+  $("customEditor").classList.toggle("hidden", S.fw !== "CUSTOM");
+  $("fwUse").textContent = "· " + fwDef(S.fw).use;
+  renderCriteriaFields();
+}
+function renderCriteriaFields() {
+  const saved = store.get("criteria", {});
+  const els = currentElements();
+  $("criteriaFields").innerHTML = els.length ? els.map((e) => `<label><span class="letter">${esc(e.letter)}</span>${esc(e.label)}
+    <textarea rows="2" data-el="${esc(e.key)}" placeholder="Include… / Exclude…">${esc(saved[e.key] || "")}</textarea></label>`).join("")
+    : `<p class="muted">Add at least one element above.</p>`;
+  $("criteriaFields").querySelectorAll("textarea").forEach((t) => t.addEventListener("input", saveCriteria));
+}
+function saveCriteria() {
+  const saved = store.get("criteria", {});
+  $("criteriaFields").querySelectorAll("textarea").forEach((t) => { saved[t.dataset.el] = t.value; });
+  store.set("criteria", saved);
+}
+function criteriaPayload() {
+  const crit = {};
+  $("criteriaFields").querySelectorAll("textarea").forEach((t) => { crit[t.dataset.el] = t.value; });
+  return crit;
+}
+
+// ---------------------------------------------------------- CSV upload
+function fillSelect(sel, cols, value, allowNone) {
+  sel.innerHTML = (allowNone ? `<option value="">(none)</option>` : "") + cols.map((c) => `<option>${esc(c)}</option>`).join("");
+  sel.value = value || "";
+}
+$("csvFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  $("csvInfo").textContent = "Reading…";
+  try {
+    const r = await api("/api/upload/csv", { form: fd });
+    S.csv = r;
+    $("csvInfo").innerHTML = `<b>${esc(r.filename)}</b>: ${num(r.n_rows)} records, ${r.columns.length} columns.`;
+    fillSelect($("colId"), r.columns, r.guess.id, true);
+    fillSelect($("colTitle"), r.columns, r.guess.title);
+    fillSelect($("colAbstract"), r.columns, r.guess.abstract);
+    fillSelect($("colHuman"), r.columns, r.guess.human, true);
+    $("colMap").classList.remove("hidden");
+    $("taTargetN").placeholder = r.n_rows;
+    loadHumanValues();
+    updateWholeReview();
+  } catch (err) { $("csvInfo").textContent = ""; toast(err.message, true); }
+});
+async function loadHumanValues() {
+  const col = $("colHuman").value;
+  if (!col || !S.csv) { $("humanValues").innerHTML = ""; return; }
+  const r = await api(`/api/upload/${S.csv.upload_id}/values?col=${encodeURIComponent(col)}`);
+  $("humanValues").innerHTML = `Tick the values that mean the record <b>should be included</b> at this stage:<div class="chips">` +
+    r.values.map((v) => {
+      const guess = /include/i.test(v.value) || /^full_text/i.test(v.value) || /^(yes|1|true)$/i.test(v.value);
+      return `<label class="chip"><input type="checkbox" value="${esc(v.value)}" ${guess ? "checked" : ""}>${esc(v.value || "(blank)")} <span class="muted">${v.count}</span></label>`;
+    }).join("") + "</div>";
+}
+$("colHuman").addEventListener("change", loadHumanValues);
+
+// ---------------------------------------------------------- PDF upload
+async function uploadPdfList(fileList, input) {
+  const files = [...fileList].filter((f) => /\.pdf$/i.test(f.name) && !f.name.startsWith("._"));
+  if (input) input.value = "";
+  if (!files.length) return toast("No PDF files found in that selection.", true);
+  const fd = new FormData(); files.forEach((f) => fd.append("files", f, f.webkitRelativePath || f.name));
+  const mb = files.reduce((a, f) => a + f.size, 0) / 1e6;
+  $("pdfInfo").textContent = `Uploading ${files.length} PDF(s) (${mb.toFixed(0)} MB)…`;
+  try { setPdf(await api("/api/upload/pdfs", { form: fd })); $("pdfFolder").value = ""; }
+  catch (err) { $("pdfInfo").textContent = ""; toast(err.message, true); }
+}
+$("pdfFiles").addEventListener("change", (e) => uploadPdfList(e.target.files, e.target));
+$("pdfDirInput").addEventListener("change", (e) => uploadPdfList(e.target.files, e.target));
+async function loadFolder(path) {
+  $("pdfInfo").textContent = "Reading folder…";
+  try {
+    const r = await api("/api/pdf-folder", { body: { path } });
+    $("pdfFolder").value = r.folder; store.set("pdfFolder", r.folder); setPdf(r);
+    if (r.warnings && r.warnings.length) toast(`Some subfolders could not be read: ${r.warnings[0]}`, true);
+  } catch (err) { $("pdfInfo").textContent = ""; toast(err.message, true); }
+}
+$("pdfFolderBtn").addEventListener("click", () => loadFolder($("pdfFolder").value));
+$("pdfFolder").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); loadFolder($("pdfFolder").value); } });
+$("chooseFolderBtn").addEventListener("click", async () => {
+  const b = $("chooseFolderBtn"); busy(b, true, "Waiting for the folder dialog…");
+  try { const r = await api("/api/choose-folder", { method: "POST" }); if (r.path) await loadFolder(r.path); }
+  catch (err) { toast(err.message, true); } finally { busy(b, false); }
+});
+function setPdf(r) {
+  S.pdf = r;
+  $("pdfInfo").innerHTML = `<b>${num(r.n_files)} PDF(s)</b> ready${r.folder ? ` from <code>${esc(r.folder)}</code>` : " (uploaded)"}.`;
+  $("ftTargetN").placeholder = "from stage 1";
+}
+
+// --------------------------------------------------------- job settings
+function commonSettings() {
+  saveCriteria();
+  return {
+    framework: S.fw,
+    custom_elements: S.fw === "CUSTOM" ? currentElements().map((e) => e.label) : undefined,
+    criteria: criteriaPayload(),
+    additional_criteria: $("additionalCriteria").value,
+    inclusive: $("inclusive").checked,
+    missing_threshold: parseInt($("missingThreshold").value || "0", 10),
+    price_overrides: S.priceOverrides,
+  };
+}
+function taSettings(extra = {}) {
+  if (!S.csv) throw new Error("Upload a records CSV in the Title/Abstract tab first.");
+  const human = $("colHuman").value;
+  return {
+    ...commonSettings(),
+    upload_id: S.csv.upload_id,
+    columns: { id: $("colId").value, title: $("colTitle").value, abstract: $("colAbstract").value, human },
+    human_include_values: human ? [...$("humanValues").querySelectorAll("input:checked")].map((i) => i.value) : null,
+    exclusion_keywords: $("exclKeywords").value.split(",").map((s) => s.trim()).filter(Boolean),
+    min_abstract_words: parseInt($("minWords").value || "0", 10),
+    max_abstract_words: parseInt($("maxWords").value || "0", 10),
+    batch_size: parseInt($("batchSize").value || "2", 10),
+    workers: parseInt($("workers").value || "4", 10),
+    ...extra,
+  };
+}
+function ftSettings(extra = {}) {
+  if (!S.pdf) throw new Error("Load PDFs in the Full text tab first.");
+  return {
+    ...commonSettings(), upload_id: S.pdf.upload_id,
+    strip_references: $("stripRefs").checked,
+    max_chars: parseInt($("maxChars").value || "0", 10),
+    workers: parseInt($("ftWorkers").value || "2", 10),
+    ...extra,
+  };
+}
+function validateCommon() {
+  if (!currentModelId()) throw new Error("Choose a model in tab 1.");
+  if (!currentElements().length) throw new Error("Define your framework elements in tab 2.");
+  const crit = criteriaPayload();
+  if (!Object.values(crit).some((v) => v.trim())) throw new Error("Write at least one criterion in tab 2.");
+}
+
+// ------------------------------------------------------------- run jobs
+async function startJob(kind, settings, mountId, btn) {
+  try {
+    validateCommon(); persistModelFields();
+    busy(btn, true, "Starting…");
+    const r = await api("/api/jobs", { body: { kind, settings, model: modelPayload() } });
+    toast(settings.pilot ? "Pilot started" : "Screening started");
+    watchJob(r.job_id, mountId);
+    return r.job_id;
+  } catch (err) { toast(err.message, true); } finally { busy(btn, false); }
+}
+function watchJob(id, mountId) {
+  const mount = $(mountId);
+  const tick = async () => {
+    let j; try { j = await api(`/api/jobs/${id}`); } catch { return setTimeout(tick, 3000); }
+    S.jobs[id] = j;
+    if (mount) mount.innerHTML = jobCard(j);
+    bindJobCard(mount, j);
+    refreshRuns();
+    if (["done", "error", "cancelled"].includes(j.status)) {
+      onJobFinished(j);
+      if (mount && !/PilotStatus$/.test(mountId)) {
+        const full = await api(`/api/jobs/${id}?full=1`);
+        mount.innerHTML = jobCard(full) + resultsTable(full);
+        bindJobCard(mount, full); bindResultsFilter(mount, full);
+      }
+      return;
+    }
+    setTimeout(tick, 1500);
+  };
+  tick();
+}
+function jobCard(j) {
+  const pctDone = j.total ? (100 * j.done / j.total) : 0;
+  const s = j.summary || {};
+  const title = `${j.pilot ? "Pilot · " : ""}${j.kind === "ta" ? "Title/abstract" : "Full-text"} screening`;
+  let extra = "";
+  if (s.agreement) extra += agreementBlock(s.agreement);
+  if (j.status === "error" && j.message) extra += `<div class="callout">${esc(j.message)}</div>`;
+  return `<div class="card job" data-id="${j.id}">
+    <div class="row between"><h3>${title} <span class="muted small">· ${esc(j.model)}</span></h3>
+      <span class="status ${j.status}">${j.status}</span></div>
+    <div class="progress"><div style="width:${pctDone.toFixed(1)}%"></div></div>
+    <div class="stats">
+      ${stat("Processed", `${num(j.done)} / ${num(j.total)}`)}
+      ${stat("Input tokens", num(j.in_tokens))}
+      ${stat("Output tokens", num(j.out_tokens))}
+      ${stat("Cost so far", money(j.cost))}
+      ${stat("Elapsed", dur(j.elapsed))}
+      ${s.n_include !== undefined ? stat("AI includes", `${num(s.n_include)} (${pct(s.include_rate)})`) : ""}
+      ${j.n_errors ? stat("Errors / retries", num(j.n_errors)) : ""}
+    </div>
+    ${extra}
+    <details><summary>Log</summary><div class="log">${esc((j.log || []).join("\n"))}</div></details>
+    <div class="row">
+      ${["running", "queued"].includes(j.status) ? `<button class="danger small-btn" data-act="cancel">Cancel</button>` : ""}
+      ${["done", "error", "cancelled"].includes(j.status) ? `<span class="small muted">Downloads:</span> <span class="dl small" data-id="${j.id}">loading…</span>` : ""}
+    </div>
+  </div>`;
+}
+function stat(k, v) { return `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
+function agreementBlock(a) {
+  return `<div class="callout info"><b>Agreement with human decisions</b> (n = ${a.n}; AI “Include” = positive)
+    <div class="stats">${stat("Sensitivity (recall)", pct(a.sensitivity))}${stat("Specificity", pct(a.specificity))}
+    ${stat("PPV (precision)", pct(a.ppv))}${stat("NPV", pct(a.npv))}${stat("F1", a.f1 === null ? "–" : a.f1.toFixed(3))}
+    ${stat("Workload saved", pct(a.workload_saved))}</div>
+    <span class="small">TP ${a.tp} · FP ${a.fp} · TN ${a.tn} · FN ${a.fn}</span></div>`;
+}
+function bindJobCard(mount, j) {
+  if (!mount) return;
+  const c = mount.querySelector(`[data-act="cancel"]`);
+  if (c) c.onclick = () => api(`/api/jobs/${j.id}/cancel`, { method: "POST" }).then(() => toast("Cancelling…"));
+  mount.querySelectorAll(`.dl[data-id="${j.id}"]`).forEach(async (el) => {
+    const r = await api(`/api/jobs/${j.id}/files`);
+    el.innerHTML = r.files.map((f) => `<a href="/api/jobs/${j.id}/download/${encodeURIComponent(f)}">${esc(f)}</a>`).join(" · ")
+      + ` <span class="muted">(saved in ${esc(r.folder)})</span>`;
+  });
+}
+function resultsTable(j) {
+  const rows = j.rows || [];
+  if (!rows.length) return "";
+  const cols = Object.keys(rows[0]).filter((c) => !["abstract"].includes(c));
+  return `<div class="card"><div class="row between"><h3>Results</h3>
+    <div class="filter-row"><select data-f="dec"><option value="">All decisions</option><option>Include</option><option>Exclude</option><option>Error</option><option>Not screened</option></select>
+    <input data-f="q" placeholder="Search…"></div></div>
+    <div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody data-tbody></tbody></table></div>
+    <p class="muted small" data-count></p></div>`;
+}
+function bindResultsFilter(mount, j) {
+  const rows = j.rows || []; if (!rows.length) return;
+  const cols = Object.keys(rows[0]).filter((c) => !["abstract"].includes(c));
+  const tb = mount.querySelector("[data-tbody]"); const dec = mount.querySelector(`[data-f="dec"]`); const q = mount.querySelector(`[data-f="q"]`);
+  const draw = () => {
+    const d = dec.value; const s = q.value.toLowerCase();
+    const shown = rows.filter((r) => (!d || r.AI_Decision === d) && (!s || JSON.stringify(r).toLowerCase().includes(s)));
+    tb.innerHTML = shown.slice(0, 500).map((r) => `<tr>${cols.map((c) => c === "AI_Decision"
+      ? `<td class="dec-${esc(String(r[c]).replace(/\s+/g, "-"))}">${esc(r[c])}</td>` : `<td><div class="clip">${esc(r[c])}</div></td>`).join("")}</tr>`).join("");
+    mount.querySelector("[data-count]").textContent = `Showing ${Math.min(shown.length, 500)} of ${shown.length} matching rows (${rows.length} total). Download the CSV for everything.`;
+  };
+  dec.onchange = draw; q.oninput = draw; draw();
+}
+
+// ------------------------------------------------------- cost estimator
+function onJobFinished(j) {
+  if (!j.pilot || !j.summary) return;
+  if (j.kind === "ta") S.taPilot = { ...j.summary, job_id: j.id, model: j.model, source: "pilot" };
+  else S.ftPilot = { ...j.summary, job_id: j.id, model: j.model, source: "pilot" };
+  renderCostResults(); updateWholeReview(true);
+}
+function pilotKind(kind) { return kind === "ta" ? "taPilot" : "ftPilot"; }
+async function runPilot(kind, btn) {
+  let settings;
+  try {
+    settings = kind === "ta"
+      ? taSettings({ pilot: true, pilot_n: +$("taPilotN").value || 30, seed: +$("taSeed").value || 2023, target_n: +$("taTargetN").value || (S.csv && S.csv.n_rows) })
+      : ftSettings({ pilot: true, pilot_n: +$("ftPilotN").value || 5, seed: +$("ftSeed").value || 2023, target_n: +$("ftTargetN").value || expectedFullTexts() || (S.pdf && S.pdf.n_files) });
+  } catch (err) { return toast(err.message, true); }
+  showTab("cost");
+  await startJob(kind, settings, kind === "ta" ? "taPilotStatus" : "ftPilotStatus", btn);
+}
+async function runQuick(kind, btn) {
+  try {
+    validateCommon();
+    const settings = kind === "ta" ? taSettings() : ftSettings();
+    busy(btn, true, "Estimating…");
+    const target = kind === "ta" ? (+$("taTargetN").value || null) : (+$("ftTargetN").value || expectedFullTexts() || null);
+    const r = await api("/api/estimate/quick", { body: { kind, settings, model: modelPayload(), target_n: target, price_overrides: S.priceOverrides } });
+    const cur = r.by_model.find((m) => m.provider === $("provider").value && m.model === currentModelId());
+    const perRec = (r.in_tokens_per_record * +$("priceIn").value + r.out_tokens_per_record * +$("priceOut").value) / 1e6;
+    const summary = { source: "quick", model: currentModelId(), n_records: r.n_records, cost_per_record: perRec, in_tokens_per_record: r.in_tokens_per_record,
+      out_tokens_per_record: r.out_tokens_per_record, projection: { target_n: r.target_n, cost: perRec * r.target_n, input_tokens: r.input_tokens, output_tokens: r.output_tokens, by_model: r.by_model }, n_pre_ai_excluded: r.n_pre_ai_excluded, _cur: cur };
+    if (kind === "ta" && S.taPilot && S.taPilot.source === "pilot" && !confirm("Replace the title/abstract pilot result with a quick estimate?")) return;
+    if (kind === "ft" && S.ftPilot && S.ftPilot.source === "pilot" && !confirm("Replace the full-text pilot result with a quick estimate?")) return;
+    S[pilotKind(kind)] = summary;
+    showTab("cost"); renderCostResults(); updateWholeReview(true);
+  } catch (err) { toast(err.message, true); } finally { busy(btn, false); }
+}
+function expectedFullTexts() {
+  const p = S.taPilot; if (!p || p.include_rate === undefined || p.include_rate === null) return null;
+  const n = (p.projection && p.projection.target_n) || (S.csv && S.csv.n_rows);
+  return n ? Math.round(p.include_rate * n) : null;
+}
+function renderCostResults() {
+  const parts = [];
+  if (S.taPilot) parts.push(costBlock("ta", S.taPilot));
+  if (S.ftPilot) parts.push(costBlock("ft", S.ftPilot));
+  $("costResults").innerHTML = parts.join("");
+  ["ta", "ft"].forEach((k) => {
+    const inp = $(`reproj-${k}`); if (!inp) return;
+    inp.addEventListener("change", () => reproject(k, +inp.value));
+  });
+}
+function costBlock(kind, p) {
+  const label = kind === "ta" ? "Title/abstract" : "Full text";
+  const unit = kind === "ta" ? "record" : "article";
+  const proj = p.projection || {};
+  const isQuick = p.source === "quick";
+  const ci = proj.cost_ci ? `95% CI ${money(proj.cost_ci[0])} – ${money(proj.cost_ci[1])}` : (isQuick ? "rough estimate, no API calls" : "");
+  const maxCost = Math.max(...(proj.by_model || []).map((m) => m.cost), 1e-9);
+  const table = (proj.by_model || []).map((m) => `<tr class="${m.current ? "current" : ""}">
+      <td>${esc(m.provider_label.split(" (")[0])}</td><td>${esc(m.label)}${m.reasoning ? `<span class="tag">reasoning</span>` : ""}${m.current ? ` <b>(selected)</b>` : ""}</td>
+      <td class="num">${money(m.input_price)} / ${money(m.output_price)}</td>
+      <td class="num">${money(m.cost)}</td><td style="width:28%"><div class="bar" style="width:${(100 * m.cost / maxCost).toFixed(1)}%"></div></td></tr>`).join("");
+  return `<div class="card">
+    <div class="row between"><h3>${label}: ${isQuick ? "quick estimate" : "pilot result"} <span class="muted small">· ${esc(p.model)}</span></h3>
+    <label class="small" style="margin:0">Project to <input id="reproj-${kind}" type="number" min="1" value="${proj.target_n || ""}" style="display:inline-block;width:110px"> ${unit}s</label></div>
+    <div class="projection">
+      <div class="big-number">${money(proj.cost)}<span class="sub">projected total for ${num(proj.target_n)} ${unit}s${ci ? " · " + ci : ""}</span></div>
+      <div class="big-number">${money(p.cost_per_record)}<span class="sub">per ${unit} ${isQuick ? "(estimated)" : "(incl. retries)"}</span></div>
+      <div class="big-number">${num(p.in_tokens_per_record)} / ${num(p.out_tokens_per_record)}<span class="sub">input / output tokens per ${unit}</span></div>
+      ${proj.time_sec ? `<div class="big-number">${dur(proj.time_sec)}<span class="sub">projected run time at the same parallelism</span></div>` : ""}
+      ${kind === "ta" && proj.expected_includes !== undefined ? `<div class="big-number">${num(proj.expected_includes)}<span class="sub">expected AI includes → full texts (${pct(p.include_rate)} include rate)</span></div>` : ""}
+    </div>
+    ${kind === "ft" && p.include_rate !== null && p.include_rate !== undefined ? `<p class="small">Pilot include rate at full text: ${pct(p.include_rate)}.</p>` : ""}
+    ${!isQuick ? `<p class="small muted">Pilot: ${num(p.n_records)} ${unit}s (${num(p.n_ai || 0)} sent to the model${p.n_pre_ai_excluded ? `, ${num(p.n_pre_ai_excluded)} excluded before AI at no cost` : ""}${p.n_errors ? `, ${p.n_errors} not completed` : ""}), actual spend ${money(p.cost)}.</p>` : `<p class="small muted">Assumes ~4 characters per token and the output length set on the server (${num(p.out_tokens_per_record)} tokens per ${unit}). Run a pilot for measured numbers.</p>`}
+    ${p.agreement ? agreementBlock(p.agreement) : ""}
+    <details ${isQuick ? "open" : ""}><summary>Compare models using the same token counts</summary>
+      <div class="callout">Re-pricing assumes every model uses the same number of tokens as the ${isQuick ? "estimate" : "pilot model"}. In practice tokenizers differ by roughly ±30%, and reasoning models can produce many more output tokens. Run a short pilot with the model you plan to use before committing.</div>
+      <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Model</th><th class="num">$/1M in / out</th><th class="num">Projected</th><th></th></tr></thead><tbody>${table}</tbody></table></div>
+    </details>
+  </div>`;
+}
+async function reproject(kind, target) {
+  const p = S[pilotKind(kind)]; if (!p || !target) return;
+  if (p.source === "quick") {
+    const f = target / (p.projection.target_n || 1);
+    p.projection = { ...p.projection, target_n: target, cost: p.cost_per_record * target,
+      input_tokens: p.projection.input_tokens * f, output_tokens: p.projection.output_tokens * f,
+      by_model: p.projection.by_model.map((m) => ({ ...m, cost: m.cost * f })) };
+  } else {
+    try { p.projection = await api("/api/estimate/reproject", { body: { job_id: p.job_id, target_n: target, price_overrides: S.priceOverrides } }); }
+    catch (err) { return toast(err.message, true); }
+  }
+  renderCostResults(); updateWholeReview(true);
+}
+function updateWholeReview(fromPilots = false) {
+  if (fromPilots || !$("wrN").value) {
+    const n = (S.taPilot && S.taPilot.projection && S.taPilot.projection.target_n) || (S.csv && S.csv.n_rows) || "";
+    if (n) $("wrN").value = n;
+    if (S.taPilot && S.taPilot.cost_per_record !== undefined) $("wrTaPer").value = (+S.taPilot.cost_per_record).toFixed(6);
+    const ft = expectedFullTexts() || (S.ftPilot && S.ftPilot.projection && S.ftPilot.projection.target_n);
+    if (ft) $("wrFtN").value = ft;
+    if (S.ftPilot && S.ftPilot.cost_per_record !== undefined) $("wrFtPer").value = (+S.ftPilot.cost_per_record).toFixed(5);
+  }
+  const ta = (+$("wrN").value || 0) * (+$("wrTaPer").value || 0);
+  const ft = (+$("wrFtN").value || 0) * (+$("wrFtPer").value || 0);
+  const runs = Math.max(1, +$("wrRuns").value || 1);
+  const margin = 1 + (+$("wrMargin").value || 0) / 100;
+  const total = (ta + ft) * runs * margin;
+  $("wrOut").innerHTML = (ta || ft)
+    ? `${money(total)}<span class="sub">title/abstract ${money(ta)} + full text ${money(ft)}${runs > 1 ? ` × ${runs} runs` : ""} + ${$("wrMargin").value || 0}% margin</span>`
+    : `<span class="sub">Run a pilot or quick estimate, or type the numbers above.</span>`;
+}
+["wrN", "wrTaPer", "wrFtN", "wrFtPer", "wrMargin", "wrRuns"].forEach((id) => $(id).addEventListener("input", () => updateWholeReview(false)));
+
+// ------------------------------------------------------------------ runs
+async function refreshRuns() {
+  const r = await api("/api/jobs").catch(() => ({ jobs: [] }));
+  const n = r.jobs.length;
+  $("runsBadge").textContent = n; $("runsBadge").classList.toggle("hidden", !n);
+  if (!n) return;
+  $("runsList").innerHTML = `<div class="table-wrap"><table><thead><tr><th>Started</th><th>Type</th><th>Model</th><th>Status</th><th class="num">Progress</th><th class="num">Cost</th><th></th></tr></thead><tbody>` +
+    r.jobs.map((j) => `<tr><td>${esc(j.id.slice(0, 15).replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/, "$1-$2-$3 $4:$5:$6"))}</td>
+      <td>${j.pilot ? "Pilot · " : ""}${j.kind === "ta" ? "Title/abstract" : "Full text"}</td><td>${esc(j.model)}</td>
+      <td><span class="status ${j.status}">${j.status}</span></td><td class="num">${num(j.done)}/${num(j.total)}</td><td class="num">${money(j.cost)}</td>
+      <td><button class="secondary small-btn" data-open="${j.id}">Open</button></td></tr>`).join("") + `</tbody></table></div>`;
+  $("runsList").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => watchJob(b.dataset.open, "runDetail"));
+}
+
+// ------------------------------------------------------------- wiring
+function bind() {
+  $("provider").addEventListener("change", () => { persistModelFields(); onProvider(); });
+  $("modelSelect").addEventListener("change", () => onModel());
+  $("customModel").addEventListener("input", () => onModel());
+  ["priceIn", "priceOut"].forEach((id) => $(id).addEventListener("change", savePriceFromInputs));
+  ["apiKey", "baseUrl", "temperature", "effort", "maxTokens", "rememberKey"].forEach((id) => $(id).addEventListener("change", persistModelFields));
+  $("resetPrices").addEventListener("click", () => { S.priceOverrides = {}; store.set("priceOverrides", {}); renderPriceTable(); onModel(true); toast("Prices reset"); });
+  $("testBtn").addEventListener("click", async () => {
+    persistModelFields(); busy($("testBtn"), true, "Testing…"); $("testResult").textContent = "";
+    try {
+      const r = await api("/api/test-connection", { body: modelPayload() });
+      $("testResult").innerHTML = `<span class="dec-Include">Connected.</span> ${num(r.input_tokens)} in / ${num(r.output_tokens)} out tokens, ${money(r.cost)}.`;
+    } catch (err) { $("testResult").innerHTML = `<span class="dec-Exclude">${esc(err.message)}</span>`; } finally { busy($("testBtn"), false); }
+  });
+  $("loadExample").addEventListener("click", () => {
+    S.fw = EXAMPLE.framework; store.set("fw", S.fw); store.set("criteria", { ...store.get("criteria", {}), ...EXAMPLE.criteria }); renderFrameworks(); toast("Example criteria loaded");
+  });
+  $("customElements").addEventListener("input", () => { store.set("customElements", $("customElements").value); renderCriteriaFields(); });
+  ["additionalCriteria", "missingThreshold", "exclKeywords", "minWords", "maxWords", "batchSize", "workers", "maxChars", "ftWorkers"].forEach((id) =>
+    $(id).addEventListener("change", () => store.set("f." + id, $(id).value)));
+  ["inclusive", "stripRefs"].forEach((id) => $(id).addEventListener("change", () => store.set("f." + id, $(id).checked)));
+
+  $("taRun").addEventListener("click", () => { try { startJob("ta", taSettings(), "taJob", $("taRun")); } catch (e) { toast(e.message, true); } });
+  $("ftRun").addEventListener("click", () => { try { startJob("ft", ftSettings(), "ftJob", $("ftRun")); } catch (e) { toast(e.message, true); } });
+  $("taPilot").addEventListener("click", () => runPilot("ta", $("taPilot")));
+  $("ftPilot").addEventListener("click", () => runPilot("ft", $("ftPilot")));
+  $("taPilot2").addEventListener("click", () => runPilot("ta", $("taPilot2")));
+  $("ftPilot2").addEventListener("click", () => runPilot("ft", $("ftPilot2")));
+  $("taQuick").addEventListener("click", () => runQuick("ta", $("taQuick")));
+  $("ftQuick").addEventListener("click", () => runQuick("ft", $("ftQuick")));
+  $("taQuick2").addEventListener("click", () => runQuick("ta", $("taQuick2")));
+  $("ftQuick2").addEventListener("click", () => runQuick("ft", $("ftQuick2")));
+}
+function restoreFields(defaultKeywords) {
+  const adv = store.get("adv", null);
+  if (adv) { $("temperature").value = adv.temperature; $("effort").value = adv.effort; $("maxTokens").value = adv.maxTokens; }
+  $("rememberKey").checked = store.get("rememberKey", false);
+  $("exclKeywords").value = defaultKeywords.join(", ");
+  ["additionalCriteria", "missingThreshold", "exclKeywords", "minWords", "maxWords", "batchSize", "workers", "maxChars", "ftWorkers"].forEach((id) => {
+    const v = store.get("f." + id, null); if (v !== null) $(id).value = v;
+  });
+  ["inclusive", "stripRefs"].forEach((id) => { const v = store.get("f." + id, null); if (v !== null) $(id).checked = v; });
+  $("customElements").value = store.get("customElements", "");
+  $("pdfFolder").value = store.get("pdfFolder", "");
+}
+
+async function init() {
+  const [cat, fw] = await Promise.all([api("/api/catalog"), api("/api/frameworks")]);
+  S.catalog = cat; S.frameworks = fw.frameworks;
+  S.priceOverrides = store.get("priceOverrides", {});
+  S.fw = store.get("fw", "PICOS"); if (!fwDef(S.fw)) S.fw = "PICOS";
+  $("pricesAsOf").textContent = cat.prices_as_of;
+  restoreFields(fw.default_exclusion_keywords);
+  bind();
+  fillProviders();
+  renderPriceTable();
+  renderFrameworks();
+  updateWholeReview();
+  showTab(store.get("tab", "model"));
+  refreshRuns();
+}
+init().catch((e) => toast("Could not start: " + e.message, true));
