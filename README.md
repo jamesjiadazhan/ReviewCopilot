@@ -45,32 +45,38 @@ The first run sets up a virtual environment and installs the dependencies. Then 
 
 To set it up yourself instead, run `pip install -r requirements.txt`, then `python app.py`. Add `--port 8000` or `--no-browser` if you need them.
 
+**Try it in two minutes:** click **Try the example dataset** in **4 · Title/Abstract** or **5 · Full text**. It loads the published Juice review (1,183 records with human decisions, or 85 PDFs) together with its original criteria, so you can run a pilot straight away and see the agreement with the human reviewers.
+
 ## Using the app
 
 The tabs follow the screening workflow:
 
 | Tab | What you do |
 |---|---|
-| **1 · Model** | Choose a provider and model, paste your API key, and click **Test connection**. Prices are pre-filled and editable. |
+| **1 · Model** | Choose a provider and model, paste your API key, and click **Test connection**. Set the reasoning effort for each stage, optionally choose a different model for full text, a [second AI reviewer](#second-ai-reviewer-optional), or OpenAI **Flex** processing (half price). Prices are pre-filled and editable. |
 | **2 · Criteria** | Choose a [framework](#eligibility-frameworks) (PICOS, PICOTSS, PCC…) and write what to include and exclude for each element. |
 | **3 · Import & dedupe** | Add the search results from each database (any [format](#supported-file-formats)), remove duplicates, review the groups, then export or send the unique records to screening. |
-| **4 · Title/Abstract** | Upload your records in any supported format, or use the deduplicated library from step 3. Confirm the title/abstract columns. Optional: keywords that exclude a record by its title before any AI call (free), and a human-decision column for scoring the AI. |
-| **5 · Full text** | Click **Choose folder…** for your PDFs (subfolders included), or upload them. Reference lists are removed automatically to save cost. |
+| **4 · Title/Abstract** | Upload your records in any supported format, use the deduplicated library from step 3, or **try the example dataset**. Confirm the title/abstract columns. Optional: keywords that exclude a record by its title before any AI call (free), and a human-decision column for scoring the AI. |
+| **5 · Full text** | Click **Choose folder…** for your PDFs (subfolders included), upload them, or **try the example dataset**. Reference lists are removed automatically to save cost. |
 | **Cost estimator** | Run a pilot to estimate the cost of the full review ([details](#estimating-cost-with-a-pilot)). |
 | **Runs** | Follow progress, cancel, and download results. |
 
-**What you get:** a CSV with one row per article. It holds what the AI extracted for each framework element, the decision (`Include` / `Exclude`), and the rationale. Results are saved in `workspace/results/<run-id>/`. Title/abstract results can also be exported as **RIS, EndNote, BibTeX, PubMed or CSV**, with the AI decision added as a label, a keyword and a note. You can then import them into EndNote, Zotero, Rayyan or Covidence.
+**What you get:** a CSV with one row per article. It holds what the AI extracted for each framework element (e.g. PICOS), the decision (`Include` / `Exclude`), and the rationale. Download it from the finished run with **Download CSV**, either for all records or for the AI includes or excludes only. Results are saved in `workspace/results/<run-id>/`. Title/abstract results can also be exported as **RIS, EndNote, BibTeX, PubMed or CSV**, with the AI decision added as a label, a keyword and a note. You can then import them into EndNote, Zotero, Rayyan or Covidence.
 
 **Checking the AI against humans:** if your CSV has human decisions, the app reports sensitivity, specificity, PPV, NPV, F1, and the workload saved.
 
 **Recommended settings** (from re-screening the published reviews with GPT-6 Luna; see [Validation](#validation)):
 
-| Stage | Reasoning effort | Temperature |
-|---|---|---|
-| Title/abstract | **None** | 0 |
-| Full text | **Medium** | model default |
+| Stage | Reasoning effort | Temperature | Articles per API call | Parallel calls |
+|---|---|---|---|---|
+| Title/abstract | **None** | 0 | **2** | **50** |
+| Full text | **Medium** | model default | 1 | **50** |
 
-Both are under **Model → Advanced**.
+These are the defaults. Each stage has its own reasoning effort in **1 · Model**, and full text can use a different model. Per the [settings benchmark](https://jamesjiadazhan.github.io/ReviewCopilot_Benchmark/settings_benchmark.html):
+- **Articles per API call:** one article per call kept as many of the included studies as two per call, and gave about 13% fewer records to read, but cost 28% more. So the default stays at two.
+- **Parallel calls:** 50 parallel calls screened the four reviews about 4× faster than 6, with no errors.
+
+**OpenAI Flex processing** (Model tab, *Processing → Flex*) halves the price of GPT-6 Luna, GPT-6.1 Terra and the GPT-5.6 models. Responses are slower, and when Flex capacity is busy the request is retried automatically; those attempts are not billed.
 
 ### Second AI reviewer (optional)
 

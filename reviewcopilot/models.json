@@ -17,7 +17,8 @@
       "env_key": "OPENAI_API_KEY",
       "key_url": "https://platform.openai.com/api-keys",
       "pricing_url": "https://openai.com/api/pricing/",
-      "token_param": "max_completion_tokens"
+      "token_param": "max_completion_tokens",
+      "flex_note": "Flex processing: Batch-API prices (50% off), slower responses, and occasional '429 flex_unavailable' (not billed; retried automatically). Not available on GPT-6.2 Sol or GPT-6.3 Astra."
     },
     "google": {
       "label": "Google (Gemini)",
@@ -129,7 +130,9 @@
       "input": 1.0,
       "output": 5.0,
       "reasoning": true,
-      "temperature": false
+      "temperature": false,
+      "flex_input": 0.5,
+      "flex_output": 2.5
     },
     {
       "provider": "openai",
@@ -138,7 +141,9 @@
       "input": 0.1,
       "output": 0.5,
       "reasoning": true,
-      "temperature": false
+      "temperature": false,
+      "flex_input": 0.05,
+      "flex_output": 0.25
     },
     {
       "provider": "openai",
@@ -147,7 +152,9 @@
       "input": 5.0,
       "output": 30.0,
       "reasoning": true,
-      "temperature": false
+      "temperature": false,
+      "flex_input": 2.5,
+      "flex_output": 15.0
     },
     {
       "provider": "openai",
@@ -156,7 +163,9 @@
       "input": 2.0,
       "output": 12.0,
       "reasoning": true,
-      "temperature": false
+      "temperature": false,
+      "flex_input": 1.0,
+      "flex_output": 6.0
     },
     {
       "provider": "openai",
@@ -165,7 +174,9 @@
       "input": 0.2,
       "output": 1.2,
       "reasoning": true,
-      "temperature": false
+      "temperature": false,
+      "flex_input": 0.1,
+      "flex_output": 0.6
     },
     {
       "provider": "google",

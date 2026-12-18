@@ -209,3 +209,5 @@ label .muted, label .small { font-weight: 400; }
 #reviewersCard .row.between { flex-wrap: wrap; gap: 8px; }
 #arbBody { border-top: 1px dashed var(--border, #dfe3e9); padding-top: 10px; }
 label.check input[type="radio"], label.check input[type="checkbox"] { width: auto; flex: none; }
+#ftmPicker { max-width: 640px; display: grid; gap: 10px; }
+.example-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; margin: 4px 0 10px; border: 1px dashed var(--border); border-radius: 8px; }

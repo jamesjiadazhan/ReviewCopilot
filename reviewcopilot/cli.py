@@ -49,6 +49,8 @@ def add_model_args(p):
                    help="Reasoning effort. 'none' turns reasoning off, which also lets GPT-6 models use --temperature 0")
     g.add_argument("--temperature", type=float, default=0.0)
     g.add_argument("--max-output-tokens", type=int, default=16000)
+    g.add_argument("--service-tier", choices=["default", "flex"], default="default",
+                   help="OpenAI only: 'flex' = Batch-API prices (half price), slower responses")
     g.add_argument("--input-price", type=float, help="USD per 1M input tokens (default: catalog)")
     g.add_argument("--output-price", type=float, help="USD per 1M output tokens (default: catalog)")
 
@@ -82,8 +84,11 @@ def build_reviewers(a, require_key=True):
         m = {"provider": provider, "model": model_id, "effort": effort, "temperature": a.temperature,
              "max_output_tokens": a.max_output_tokens, "api_key": "", "base_url": "",
              "input_price": getattr(a, f"{who}_input_price"), "output_price": getattr(a, f"{who}_output_price")}
-        if provider == a.provider:  # same provider: reuse --api-key / --base-url
+        if provider == a.provider:  # same provider: reuse --api-key / --base-url (and Flex where offered)
             m.update(api_key=a.api_key or "", base_url=a.base_url or "")
+            cat = next((x for x in llm.load_catalog()["models"] if x["provider"] == provider and x["id"] == model_id), {})
+            if getattr(a, "service_tier", "default") == "flex" and "flex_input" in cat:
+                m["service_tier"] = "flex"
         return m
     spec = {"second": model(a.second_provider, a.second_model, a.second_effort or a.effort, "second"), "conflict": a.conflict}
     if a.conflict == "arbiter":
@@ -135,7 +140,7 @@ def add_data_args(p):
     g.add_argument("--pdf-dir", help="[ft] folder of PDFs (searched recursively)")
     g.add_argument("--max-chars", type=int, default=150000, help="[ft] max characters per article (0 = no limit)")
     g.add_argument("--keep-references", action="store_true", help="[ft] do not strip the reference list")
-    g.add_argument("--workers", type=int, help="parallel API calls (default 4 for ta, 2 for ft)")
+    g.add_argument("--workers", type=int, help="parallel API calls (default 50)")
 
 
 # ------------------------------------------------------------- builders
@@ -143,7 +148,7 @@ def add_data_args(p):
 def build_model(a, require_key=True):
     data = {"provider": a.provider, "model": a.model, "api_key": a.api_key or "",
             "base_url": a.base_url or "", "effort": a.effort, "temperature": a.temperature,
-            "max_output_tokens": a.max_output_tokens}
+            "max_output_tokens": a.max_output_tokens, "service_tier": getattr(a, "service_tier", "default")}
     if a.input_price is not None:
         data["input_price"] = a.input_price
     if a.output_price is not None:
@@ -213,7 +218,7 @@ def build_data(a, settings):
             [k.strip() for k in a.exclude_keywords.split(",") if k.strip()]
         settings.update({"columns": cols, "exclusion_keywords": kw, "min_abstract_words": a.min_words,
                          "max_abstract_words": a.max_words, "batch_size": a.batch_size,
-                         "workers": a.workers or 4,
+                         "workers": a.workers or 50,
                          "human_include_values": a.human_include or None})
         return {"rows": rows, "cols": cols, "refs": refs}
     if not a.pdf_dir or not os.path.isdir(os.path.expanduser(a.pdf_dir)):
@@ -223,7 +228,7 @@ def build_data(a, settings):
     if not paths:
         raise UsageError(f"No PDFs found in {a.pdf_dir}. {problems[:1]}")
     settings.update({"max_chars": a.max_chars, "strip_references": not a.keep_references,
-                     "workers": a.workers or 2})
+                     "workers": a.workers or 50})
     return {"paths": paths}
 
 
@@ -472,6 +477,7 @@ def make_parser():
     s.add_argument("--model"); s.add_argument("--api-key"); s.add_argument("--base-url")
     s.add_argument("--effort", default="low"); s.add_argument("--temperature", type=float, default=0.0)
     s.add_argument("--max-output-tokens", type=int, default=16000)
+    s.add_argument("--service-tier", choices=["default", "flex"], default="default")
     s.add_argument("--input-price", type=float); s.add_argument("--output-price", type=float)
     s.add_argument("--target-n", type=int, help="Project to this many records/articles")
     s.add_argument("--out-tokens", type=int, help="Assumed output tokens per screened record")

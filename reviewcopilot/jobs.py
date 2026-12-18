@@ -203,7 +203,7 @@ def _run_ta(job, data):
 
     batch_size = max(1, int(s.get("batch_size", 2)))
     batches = [to_screen[i:i + batch_size] for i in range(0, len(to_screen), batch_size)]
-    workers = max(1, min(int(s.get("workers", 4)), 16))
+    workers = max(1, min(int(s.get("workers", 50)), 100))
 
     def work(batch):
         return _screen_ta_reviewers(job, batch, elements, s)
@@ -412,7 +412,7 @@ def _run_ft(job, data):
         paths = sorted(rng.sample(paths, n))
         job.add_log(f"Pilot: random sample of {n} of {len(data['paths'])} PDFs.")
     job.total = job.ai_total = len(paths)
-    workers = max(1, min(int(s.get("workers", 2)), 8))
+    workers = max(1, min(int(s.get("workers", 50)), 100))
     max_retries = int(s.get("max_retries", 3))
     results = {}
 

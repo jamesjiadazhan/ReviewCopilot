@@ -15,6 +15,8 @@ The zip also contains:
 - the review protocol
 
 ## Try it in the web app
+The quickest way: click **Try the example dataset** in **4 · Title/Abstract** or **5 · Full text**. It loads the records (with human decisions) or the PDFs, plus the original criteria. To set it up by hand instead:
+
 1. Unzip `Juice.zip`.
 2. In **1 · Model**, choose a model.
 3. In **2 · Criteria**, choose PICOS and paste the criteria from `examples/criteria/juice_ta.json` (title/abstract) or `juice_ft.json` (full text).

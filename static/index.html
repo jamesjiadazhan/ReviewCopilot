@@ -34,6 +34,7 @@
   <div class="grid two">
     <div class="card">
       <h2>AI model</h2>
+      <p class="muted small">Used for title/abstract screening, and for full text unless you choose a different full-text model below.</p>
       <label>Provider
         <select id="provider"></select>
       </label>
@@ -46,25 +47,44 @@
       <label>API key <span class="muted" id="keyHint"></span>
         <input id="apiKey" type="password" autocomplete="off" placeholder="Paste your key">
       </label>
+      <div class="grid two">
+        <label>Reasoning effort · title/abstract
+          <select id="effort">
+            <option value="default">Model default</option>
+            <option value="none" selected>None (fastest; allows temperature 0) · recommended</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="xhigh">Extra high</option>
+          </select>
+        </label>
+        <label>Reasoning effort · full text
+          <select id="effortFt">
+            <option value="default">Model default</option>
+            <option value="none">None</option>
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium · recommended</option>
+            <option value="high">High</option>
+            <option value="xhigh">Extra high</option>
+          </select>
+        </label>
+      </div>
+      <label id="tierWrap" class="hidden">Processing
+        <select id="tier">
+          <option value="default">Standard</option>
+          <option value="flex">Flex: half price, slower (OpenAI)</option>
+        </select>
+        <span class="muted small" id="tierNote"></span>
+      </label>
       <label class="check"><input type="checkbox" id="rememberKey"> Remember keys in this browser (stored locally only, one key per provider)</label>
       <details>
         <summary>Advanced</summary>
         <label>Base URL <span class="muted" id="baseUrlNote"></span>
           <input id="baseUrl">
         </label>
-        <div class="grid three">
+        <div class="grid two">
           <label>Temperature
             <input id="temperature" type="number" min="0" max="2" step="0.1" value="0">
-          </label>
-          <label>Reasoning effort
-            <select id="effort">
-              <option value="default">Model default</option>
-              <option value="none">None (no reasoning; allows temperature 0)</option>
-              <option value="low" selected>Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">Extra high</option>
-            </select>
           </label>
           <label>Max output tokens
             <input id="maxTokens" type="number" min="256" step="256" value="16000">
@@ -92,6 +112,15 @@
         <button class="secondary small-btn" id="resetPrices">Reset to defaults</button>
       </details>
     </div>
+  </div>
+
+  <div class="card" id="ftModelCard">
+    <div class="row between">
+      <h2>Full-text model <span class="muted small">optional</span></h2>
+      <label class="check" style="margin:0"><input type="checkbox" id="ftDiff"> Use a different model for full text</label>
+    </div>
+    <p class="muted small" id="ftSameNote">Full text uses the model above at its full-text reasoning effort. Tick the box to choose another model, for example a stronger one for the smaller full-text stage.</p>
+    <div id="ftmBody" class="hidden"><div id="ftmPicker"></div></div>
   </div>
 
   <div class="card" id="reviewersCard">
@@ -190,6 +219,8 @@
     <div class="card">
       <h2>Records file</h2>
       <p class="muted small">RIS, PubMed (.nbib), EndNote (.xml, .enl, .enlx), BibTeX, CSV/TSV or JSON. To combine several databases and remove duplicates first, use <b>3 · Import &amp; dedupe</b>.</p>
+      <div class="example-row"><button class="secondary small-btn" id="taExample" type="button">Try the example dataset</button>
+        <span class="muted small">Juice review: 1,183 records with human decisions. Its original criteria can be loaded too.</span></div>
       <input type="file" id="csvFile" accept=".csv,.tsv,.tab,.txt,.ris,.cgi,.nbib,.medline,.xml,.enl,.enlx,.bib,.bibtex,.json">
       <div id="csvInfo" class="small"></div>
       <div id="colMap" class="hidden">
@@ -214,7 +245,7 @@
         <label>Exclude abstracts shorter than (words) <input id="minWords" type="number" min="0" value="10"></label>
         <label>Exclude abstracts longer than (words) <input id="maxWords" type="number" min="0" value="700"><span class="muted small">0 = no limit</span></label>
         <label>Articles per API call <input id="batchSize" type="number" min="1" max="20" value="2"></label>
-        <label>Parallel calls <input id="workers" type="number" min="1" max="16" value="4"></label>
+        <label>Parallel calls <input id="workers" type="number" min="1" max="100" value="50"></label>
       </div>
     </div>
   </div>
@@ -232,6 +263,8 @@
     <div class="card">
       <h2>PDFs</h2>
       <p class="muted small">Pick the folder that holds your PDFs. Subfolders are included, and duplicates such as “name (1).pdf” are skipped.</p>
+      <div class="example-row"><button class="secondary small-btn" id="ftExample" type="button">Try the example dataset</button>
+        <span class="muted small">Juice review: 85 full-text PDFs, 22 included by the human reviewers.</span></div>
       <div class="row">
         <button class="primary" id="chooseFolderBtn" type="button">Choose folder…</button>
         <label class="secondary filebtn" for="pdfDirInput">Upload a whole folder</label>
@@ -248,7 +281,7 @@
       <h2>Full-text options</h2>
       <label class="check"><input type="checkbox" id="stripRefs" checked> Remove the reference list before sending (saves tokens)</label>
       <label>Maximum characters per article <input id="maxChars" type="number" min="0" step="10000" value="150000"><span class="muted small">≈ 4 characters per token; 0 = no limit. Truncated articles are flagged in the output.</span></label>
-      <label>Parallel calls <input id="ftWorkers" type="number" min="1" max="8" value="2"></label>
+      <label>Parallel calls <input id="ftWorkers" type="number" min="1" max="100" value="50"></label>
     </div>
   </div>
   <div class="card actions">

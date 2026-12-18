@@ -190,6 +190,81 @@ def pdf_folder():
                     "files": [os.path.relpath(p, folder) for p in paths][:500]})
 
 
+# ------------------------------------------------------------ examples
+# The published Juice review (Juice.zip) as a ready-made quick test. Unzipped once into the workspace.
+EXAMPLES = {
+    "juice": {
+        "zip": os.path.join(ROOT, "Juice.zip"),
+        "title": "Juice: 100% orange juice and markers of oxidative stress / inflammation (PROSPERO CRD42021235438)",
+        "ta_file": "Juice/title_abstract_screening/Juice_human_final.csv",
+        "ft_dir": "Juice/full_text_screening/All",
+        "criteria": {"ta": "examples/criteria/juice_ta.json", "ft": "examples/criteria/juice_ft.json"},
+        "keywords": "examples/criteria/juice_ta.keywords",
+        "human": {"column": "Human_Decision", "include": ["Full_text_include", "Full_text_exclude"]},
+        "note": {"ta": "1,183 records with human decisions: 85 advanced to full text, 22 finally included.",
+                 "ft": "85 full-text PDFs: 22 included by the human reviewers."},
+    },
+}
+_EXAMPLE_LOCK = threading.Lock()
+
+
+def _example_dir(ex):
+    """Unzip the example once (skipping macOS metadata) and return the folder that holds it."""
+    import zipfile
+    dest = os.path.join(WORKSPACE, "examples")
+    marker = os.path.join(dest, os.path.basename(ex["zip"]) + ".unpacked")
+    with _EXAMPLE_LOCK:
+        if not os.path.exists(marker):
+            if not os.path.exists(ex["zip"]):
+                raise FileNotFoundError(f"Example data not found: {ex['zip']}")
+            with zipfile.ZipFile(ex["zip"]) as z:
+                for m in z.infolist():
+                    n = m.filename
+                    if n.startswith("__MACOSX/") or n.endswith(".DS_Store") or "/._" in n or ".." in n.split("/"):
+                        continue
+                    z.extract(m, dest)
+            open(marker, "w").close()
+    return dest
+
+
+@app.get("/api/examples")
+def list_examples():
+    return jsonify({"examples": [{"id": k, "title": v["title"], "note": v["note"],
+                                  "available": os.path.exists(v["zip"])} for k, v in EXAMPLES.items()]})
+
+
+@app.post("/api/examples/<name>/<stage>")
+def load_example(name, stage):
+    import json as _json
+    ex = EXAMPLES.get(name)
+    if not ex or stage not in ("ta", "ft"):
+        return err("Unknown example.", 404)
+    try:
+        dest = _example_dir(ex)
+    except Exception as e:  # noqa: BLE001
+        return err(f"Could not unpack the example: {e}")
+    with open(os.path.join(ROOT, ex["criteria"][stage]), encoding="utf-8") as f:
+        criteria = _json.load(f)
+    out = {"example": name, "title": ex["title"], "note": ex["note"][stage], "criteria": criteria}
+    uid = uuid.uuid4().hex[:10]
+    if stage == "ta":
+        path = os.path.join(dest, ex["ta_file"])
+        with open(path, "rb") as f:
+            raw = f.read()
+        fmt, columns, rows, refs = screening.read_records(raw, os.path.basename(path))
+        out.update(_register_records(uid, os.path.basename(path), fmt, columns, rows, refs))
+        kw = os.path.join(ROOT, ex["keywords"])
+        out["exclusion_keywords"] = open(kw, encoding="utf-8").read().strip() if os.path.exists(kw) else None
+        out["human"] = ex["human"]
+    else:
+        folder = os.path.join(dest, ex["ft_dir"])
+        paths = screening.collect_pdfs(folder)
+        UPLOADS[uid] = {"type": "pdfs", "paths": paths, "folder": folder}
+        out.update({"upload_id": uid, "n_files": len(paths), "folder": folder,
+                    "files": [os.path.relpath(p, folder) for p in paths][:500]})
+    return jsonify(out)
+
+
 @app.post("/api/choose-folder")
 def choose_folder():
     """Open the operating system's folder picker (the server runs on this computer)."""
@@ -279,6 +354,32 @@ def job_files(jid):
 def download(jid, name):
     folder = os.path.join(RESULTS_DIR, secure_filename(jid))
     return send_from_directory(folder, secure_filename(name), as_attachment=True)
+
+
+@app.get("/api/jobs/<jid>/results.csv")
+def job_results_csv(jid):
+    """The run's results as CSV: identifiers, what the AI extracted for each framework element
+    (e.g. PICOS), the decision and the rationale. ?decision=Include|Exclude filters the rows."""
+    import csv as _csv
+    import io
+    folder = os.path.join(RESULTS_DIR, secure_filename(jid))
+    name = next((f for f in sorted(os.listdir(folder)) if f.endswith("_results.csv")), None) if os.path.isdir(folder) else None
+    if not name:
+        return err("No results file for this run yet.", 404)
+    decision = request.args.get("decision", "all")
+    if decision in ("all", ""):
+        return send_from_directory(folder, name, as_attachment=True)
+    with open(os.path.join(folder, name), encoding="utf-8-sig", newline="") as f:
+        reader = _csv.DictReader(f)
+        rows = [r for r in reader if r.get("AI_Decision") == decision]
+        cols = reader.fieldnames or []
+    buf = io.StringIO()
+    w = _csv.DictWriter(buf, fieldnames=cols)
+    w.writeheader(); w.writerows(rows)
+    from flask import Response
+    out = name.replace("_results.csv", f"_results_{secure_filename(decision).lower()}.csv")
+    return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{out}"'})
 
 
 @app.get("/api/jobs/<jid>/export")

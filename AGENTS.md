@@ -64,10 +64,10 @@ ReviewCopilot can be driven entirely from the command line or over HTTP, so codi
   - `ta` takes `--input FILE` in any supported format (RIS, PubMed `.nbib`, EndNote `.xml`/`.enl`/`.enlx`, BibTeX, CSV/TSV, JSON), with optional `--id-col`, `--title-col`, `--abstract-col`, `--exclude-keywords "a,b"` (`""` for none), `--min-words`, `--max-words` and `--batch-size`.
   - `ft` takes `--pdf-dir DIR`, with optional `--max-chars` and `--keep-references`.
 - **Criteria:** `--criteria FILE`, or `--framework X` with `--criterion Element="text"` (repeatable). Optional: `--additional`, `--strict` (turns off "include when unclear"), `--missing-threshold N`.
-- **Model:** `--provider`, `--model`, plus optional `--effort none|low|medium|high|xhigh` (default `low`), `--temperature`, `--base-url`, `--input-price`, `--output-price`, `--max-output-tokens`. GPT-6 and GPT-5.6 models use `--temperature` only with `--effort none`; current Claude models ignore it. `run_config.json` records what was sent (`temperature_sent`, `effort_sent`). Recommended: `--effort none --temperature 0` for title/abstract and `--effort medium` for full text.
+- **Model:** `--provider`, `--model`, plus optional `--effort none|low|medium|high|xhigh` (default `low`), `--service-tier flex` (OpenAI Flex: half price, slower; GPT-6 Luna, GPT-6.1 Terra, GPT-5.6 models), `--temperature`, `--base-url`, `--input-price`, `--output-price`, `--max-output-tokens`. GPT-6 and GPT-5.6 models use `--temperature` only with `--effort none`; current Claude models ignore it. `run_config.json` records what was sent (`temperature_sent`, `effort_sent`). Recommended: `--effort none --temperature 0` for title/abstract and `--effort medium` for full text.
 - **Second AI reviewer (optional):** `--second-model M` (with `--second-provider`, `--second-effort`, `--second-input-price/--second-output-price` if needed; the provider defaults to `--provider`). `--conflict include` (default) includes records the two disagree on. `--conflict arbiter --arbiter-model M` (with `--arbiter-provider` and `--arbiter-effort`, default `medium`) has a third model decide only the conflicts. A reviewer on the same provider reuses `--api-key` and `--base-url`. The results CSV adds `Conflict`, `Reviewer_1_Decision`, `Reviewer_2_Decision`, `Reviewer_2_Rationale` and `Arbiter_*`, and `summary.reviewers` reports the conflicts, the arbiter's decisions and `cost_by_reviewer`. `estimate` and `--max-cost` include the second reviewer, plus the arbiter on an assumed 15% of records.
 - **Agreement with humans:** `--human-col COL --human-include VALUE [--human-include VALUE2]`.
-- **Run control:** `--pilot N`, `--target-n N`, `--seed`, `--workers`, `--max-retries`, `--max-cost USD`, `--out DIR`, `--name` and `--quiet`.
+- **Run control:** `--workers N` (parallel API calls, default 50), `--pilot N`, `--target-n N`, `--seed`, `--workers`, `--max-retries`, `--max-cost USD`, `--out DIR`, `--name` and `--quiet`.
 
 The result JSON contains:
 - **Run identity:** `status`, `job_id` and `results_dir`.
@@ -119,11 +119,14 @@ Start with `./reviewcopilot.sh serve --no-browser` (default `http://127.0.0.1:50
 | `POST /api/library/<id>/review` | `{keep_separate: [row indexes]}` | recomputed groups |
 | `GET /api/library/<id>/export` | `?which=unique|all|report&format=ris|medline|endnoteXml|endnoteEnl|bibtex|csv|tsv|json` | file |
 | `POST /api/library/<id>/to-screening` | – | an `upload_id` ready for title/abstract screening |
+| `GET /api/jobs/<id>/results.csv` | `?decision=all|Include|Exclude` | the run's results CSV (framework elements, decision, rationale) |
+| `GET /api/examples` | – | bundled example datasets |
+| `POST /api/examples/juice/ta` or `/ft` | – | loads the Juice example: an `upload_id` (records or PDFs), its original `criteria`, keywords and human-decision column |
 | `GET /api/jobs/<id>/export` | `?format=ris&decision=Include|Exclude|all` | title/abstract results as a reference file |
 
 Optional `reviewers`: `{"second": <model object>, "conflict": "include" | "arbiter", "arbiter": <model object>}`.
 
-The model object is `{"provider": "openai", "model": "gpt-6-luna", "effort": "low"}`, plus `api_key`, `base_url`, `input_price` and `output_price` if you need them. If `api_key` is omitted, the server uses the provider's environment variable.
+The model object is `{"provider": "openai", "model": "gpt-6-luna", "effort": "low", "service_tier": "default"}`, plus `api_key`, `base_url`, `input_price` and `output_price` if you need them. If `api_key` is omitted, the server uses the provider's environment variable.
 
 The `settings` object contains:
 - `upload_id`, `framework`, `criteria` and `custom_elements`.

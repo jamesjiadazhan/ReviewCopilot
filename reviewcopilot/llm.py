@@ -9,6 +9,7 @@ the ``openai`` SDK pointed at that provider's base URL.
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,7 @@ class ModelConfig:
     base_url: str = ""
     temperature: float | None = 0.0
     effort: str = "default"          # default | low | medium | high
+    service_tier: str = "default"    # OpenAI only: "flex" = Batch-API prices, slower, may be busy
     max_output_tokens: int = 16000
     input_price: float = 0.0         # USD per 1M input tokens
     output_price: float = 0.0        # USD per 1M output tokens
@@ -71,6 +73,16 @@ class ModelConfig:
             return float(v)
 
         temp = data.get("temperature")
+        tier = (data.get("service_tier") or "default").strip().lower()
+        if tier not in ("default", "flex"):
+            raise ValueError("service_tier must be 'default' or 'flex'.")
+        if tier == "flex" and provider != "openai":
+            raise ValueError("Flex processing is an OpenAI option; choose Standard for this provider.")
+        if tier == "flex" and minfo and "flex_input" not in minfo:
+            raise ValueError(f"{model_id} does not offer Flex processing; choose Standard.")
+        std_in, std_out = minfo.get("input", 0.0), minfo.get("output", 0.0)
+        if tier == "flex" and minfo:
+            std_in, std_out = minfo["flex_input"], minfo["flex_output"]
         return cls(
             provider=provider,
             model=model_id,
@@ -79,8 +91,9 @@ class ModelConfig:
             temperature=None if temp in (None, "") else float(temp),
             effort=data.get("effort") or "default",
             max_output_tokens=int(data.get("max_output_tokens") or 16000),
-            input_price=num("input_price", minfo.get("input", 0.0)),
-            output_price=num("output_price", minfo.get("output", 0.0)),
+            input_price=num("input_price", std_in),
+            output_price=num("output_price", std_out),
+            service_tier=tier,
             kind=pinfo["kind"],
             token_param=pinfo.get("token_param", "max_tokens"),
             supports_temperature=minfo.get("temperature", True),
@@ -97,6 +110,7 @@ class ModelConfig:
             # because the model rejects a custom temperature (e.g. GPT-6 family,
             # current Claude models) or none was requested.
             "temperature_sent": self.temperature if self._sends_temperature() else None,
+            "service_tier": self.service_tier,
             "effort_requested": self.effort,
             "effort_sent": self._effort_value(),
             "max_output_tokens": self.max_output_tokens,
@@ -148,8 +162,9 @@ def _client(cfg: ModelConfig):
                 cfg._clients["c"] = anthropic.Anthropic(**kwargs)
             else:
                 import openai
-                cfg._clients["c"] = openai.OpenAI(api_key=cfg.api_key, base_url=cfg.base_url,
-                                                  max_retries=3, timeout=600.0)
+                # Flex requests can queue for a while: allow 15 minutes (OpenAI's guidance).
+                cfg._clients["c"] = openai.OpenAI(api_key=cfg.api_key, base_url=cfg.base_url, max_retries=3,
+                                                  timeout=900.0 if cfg.service_tier == "flex" else 600.0)
         return cfg._clients["c"]
 
 
@@ -204,6 +219,23 @@ def _complete_anthropic(cfg, system, prompt):
     return LLMResult(text, in_tok, out_tok)
 
 
+FLEX_MAX_WAITS = 8
+
+
+def _retry_delay(err, attempt):
+    """Seconds to wait after a 429: the server's retry-after(-ms) header, else exponential backoff with jitter."""
+    import random
+    h = getattr(getattr(err, "response", None), "headers", {}) or {}
+    try:
+        if h.get("retry-after-ms"):
+            return min(float(h["retry-after-ms"]) / 1000, 120)
+        if h.get("retry-after"):
+            return min(float(h["retry-after"]), 120)
+    except (TypeError, ValueError):
+        pass
+    return min(2 ** attempt, 60) * (0.5 + random.random())
+
+
 def _complete_openai_compatible(cfg, system, prompt):
     import openai
     client = _client(cfg)
@@ -219,13 +251,23 @@ def _complete_openai_compatible(cfg, system, prompt):
         kwargs["reasoning_effort"] = cfg._effort_value()
     if cfg.provider == "openai":
         kwargs["seed"] = 2023
+        if cfg.service_tier == "flex":
+            kwargs["service_tier"] = "flex"
 
     # Providers differ in which optional parameters they accept. On a 400 that
     # names a parameter, drop or rename it and try again (up to a few times).
-    for _ in range(5):
+    flex_waits = 0
+    for _ in range(5 + FLEX_MAX_WAITS):
         try:
             resp = client.chat.completions.create(**kwargs)
             break
+        except openai.RateLimitError as e:
+            # Flex capacity busy: "429 flex_unavailable" is not billed. Wait as told, then retry.
+            if kwargs.get("service_tier") == "flex" and "flex_unavailable" in str(e) and flex_waits < FLEX_MAX_WAITS:
+                flex_waits += 1
+                time.sleep(_retry_delay(e, flex_waits))
+                continue
+            raise
         except (openai.AuthenticationError, openai.PermissionDeniedError,
                 openai.NotFoundError) as e:
             raise LLMError(f"{type(e).__name__}: {e}") from e
@@ -235,6 +277,8 @@ def _complete_openai_compatible(cfg, system, prompt):
                 kwargs.pop("temperature"); cfg.temperature_rejected = True; continue
             if "reasoning_effort" in msg and "reasoning_effort" in kwargs:
                 kwargs.pop("reasoning_effort"); cfg.supports_effort = False; continue
+            if "service_tier" in msg and "service_tier" in kwargs:
+                raise LLMError(f"{cfg.model} does not accept Flex processing here; choose Standard. ({e})") from e
             if "seed" in msg and "seed" in kwargs:
                 kwargs.pop("seed"); continue
             if "max_tokens" in msg and "max_tokens" in kwargs:
