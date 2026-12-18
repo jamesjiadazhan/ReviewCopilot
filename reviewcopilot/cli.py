@@ -53,6 +53,61 @@ def add_model_args(p):
     g.add_argument("--output-price", type=float, help="USD per 1M output tokens (default: catalog)")
 
 
+def add_reviewer_args(p):
+    g = p.add_argument_group("second AI reviewer (optional)")
+    providers = sorted(llm.load_catalog()["providers"].keys())
+    g.add_argument("--second-provider", choices=providers, help="Provider of a second, independent AI reviewer "
+                   "(default: same as --provider when --second-model is given)")
+    g.add_argument("--second-model", help="Model of the second reviewer (can be the same model: an independent re-run)")
+    g.add_argument("--second-effort", choices=["default", "none", "low", "medium", "high", "xhigh"],
+                   help="Default: same as --effort")
+    g.add_argument("--conflict", choices=["include", "arbiter"], default="include",
+                   help="When the two reviewers disagree: include the record, or ask an arbiter model")
+    g.add_argument("--arbiter-provider", choices=providers, help="Default: same as --provider")
+    g.add_argument("--arbiter-model", help="Model that decides conflicts (with --conflict arbiter)")
+    g.add_argument("--arbiter-effort", choices=["default", "none", "low", "medium", "high", "xhigh"],
+                   default="medium")
+    for who in ("second", "arbiter"):
+        g.add_argument(f"--{who}-input-price", type=float, help=f"USD per 1M input tokens for the {who} model (default: catalog)")
+        g.add_argument(f"--{who}-output-price", type=float, help=f"USD per 1M output tokens for the {who} model (default: catalog)")
+
+
+def build_reviewers(a, require_key=True):
+    if not getattr(a, "second_model", None):
+        if getattr(a, "conflict", "include") == "arbiter" or getattr(a, "arbiter_model", None):
+            raise UsageError("--conflict arbiter / --arbiter-model need a second reviewer (--second-model).")
+        return None
+    def model(provider, model_id, effort, who):
+        provider = provider or a.provider
+        m = {"provider": provider, "model": model_id, "effort": effort, "temperature": a.temperature,
+             "max_output_tokens": a.max_output_tokens, "api_key": "", "base_url": "",
+             "input_price": getattr(a, f"{who}_input_price"), "output_price": getattr(a, f"{who}_output_price")}
+        if provider == a.provider:  # same provider: reuse --api-key / --base-url
+            m.update(api_key=a.api_key or "", base_url=a.base_url or "")
+        return m
+    spec = {"second": model(a.second_provider, a.second_model, a.second_effort or a.effort, "second"), "conflict": a.conflict}
+    if a.conflict == "arbiter":
+        if not a.arbiter_model:
+            raise UsageError("--conflict arbiter needs --arbiter-model.")
+        spec["arbiter"] = model(a.arbiter_provider, a.arbiter_model, a.arbiter_effort, "arbiter")
+    try:
+        return jobs.reviewers_from_request(spec, require_key=require_key)
+    except ValueError as e:
+        raise UsageError(str(e))
+
+
+def reviewer_cost_per_record(est, cfg, rv):
+    """Quick-estimate cost per record for the primary model plus any second reviewer / arbiter."""
+    def c(m):
+        return (est["in_tokens_per_record"] * m.input_price + est["out_tokens_per_record"] * m.output_price) / 1e6
+    per = c(cfg)
+    if rv:
+        per += c(rv["second"])
+        if rv.get("arbiter"):
+            per += costs.ASSUMED_CONFLICT_RATE * c(rv["arbiter"])
+    return per
+
+
 def add_criteria_args(p):
     g = p.add_argument_group("criteria")
     g.add_argument("--criteria", help="JSON file from `init-criteria` (framework + criteria per element)")
@@ -230,12 +285,16 @@ def cmd_estimate(a):
     if a.provider and not a.model:
         raise UsageError("--model is required with --provider")
     cfg = build_model(a, require_key=False) if a.provider else None
+    rv = build_reviewers(a, require_key=False) if cfg else None
     out_per = a.out_tokens or (400 if a.stage == "ta" else 900)
     est = costs.quick_estimate(a.stage, settings, data, cfg, out_per, a.target_n)
     if cfg:
-        per = (est["in_tokens_per_record"] * cfg.input_price + est["out_tokens_per_record"] * cfg.output_price) / 1e6
+        per = reviewer_cost_per_record(est, cfg, rv)
         est["selected_model"] = {"provider": cfg.provider, "model": cfg.model, "cost_per_record": per,
                                  "cost": per * est["target_n"]}
+        if rv:
+            est["selected_model"]["reviewers"] = jobs.reviewers_public(rv)
+            est["selected_model"]["assumed_conflict_rate"] = costs.ASSUMED_CONFLICT_RATE if rv.get("arbiter") else None
     if cfg and not a.all_models:
         est.pop("by_model", None)
     est["method"] = "quick estimate: ~4 characters per token, fixed output length; no API calls"
@@ -245,6 +304,7 @@ def cmd_estimate(a):
 def cmd_screen(a):
     settings, data = _settings_and_data(a)
     cfg = build_model(a)
+    rv = build_reviewers(a)
     n_all = len(data.get("rows") or data.get("paths"))
     if a.pilot:
         settings.update({"pilot": True, "pilot_n": a.pilot, "seed": a.seed,
@@ -252,7 +312,7 @@ def cmd_screen(a):
     # cost guard (uses a quick estimate before spending anything)
     if a.max_cost is not None:
         est = costs.quick_estimate(a.stage, settings, data, cfg, 400 if a.stage == "ta" else 900)
-        per = (est["in_tokens_per_record"] * cfg.input_price + est["out_tokens_per_record"] * cfg.output_price) / 1e6
+        per = reviewer_cost_per_record(est, cfg, rv)
         n = min(a.pilot, n_all) if a.pilot else n_all
         if per * n > a.max_cost:
             emit({"status": "aborted", "reason": "max_cost exceeded",
@@ -260,7 +320,7 @@ def cmd_screen(a):
             return 3
     settings["name"] = a.name or ("pilot" if a.pilot else "run")
     settings["max_retries"] = a.max_retries
-    job = jobs.Job(a.stage, cfg, settings, a.out or DEFAULT_OUT)
+    job = jobs.Job(a.stage, cfg, settings, a.out or DEFAULT_OUT, rv)
     jobs.JOBS[job.id] = job
     import threading
     t = threading.Thread(target=jobs._guard, args=(job, jobs._run_ta if a.stage == "ta" else jobs._run_ft, data),
@@ -283,7 +343,8 @@ def cmd_screen(a):
     snap = job.snapshot()
     files = sorted(os.listdir(job.out_dir)) if os.path.isdir(job.out_dir) else []
     emit({"status": snap["status"], "message": snap["message"], "job_id": job.id, "stage": a.stage,
-          "pilot": bool(a.pilot), "model": cfg.public(), "results_dir": job.out_dir,
+          "pilot": bool(a.pilot), "model": cfg.public(), "reviewers": jobs.reviewers_public(rv),
+          "results_dir": job.out_dir,
           "files": {f: os.path.join(job.out_dir, f) for f in files}, "summary": snap["summary"]})
     return 0 if snap["status"] == "done" else 1
 
@@ -415,10 +476,11 @@ def make_parser():
     s.add_argument("--target-n", type=int, help="Project to this many records/articles")
     s.add_argument("--out-tokens", type=int, help="Assumed output tokens per screened record")
     s.add_argument("--all-models", action="store_true", help="Include the price comparison for every model")
+    add_reviewer_args(s)
     s.set_defaults(fn=cmd_estimate)
 
     s = sub.add_parser("screen", help="Screen records/PDFs (or a random pilot sample with --pilot N)")
-    add_data_args(s); add_criteria_args(s); add_model_args(s)
+    add_data_args(s); add_criteria_args(s); add_model_args(s); add_reviewer_args(s)
     s.add_argument("--pilot", type=int, metavar="N", help="Screen a random sample of N and project the cost")
     s.add_argument("--target-n", type=int, help="[pilot] size of the full study (default: all input records)")
     s.add_argument("--seed", type=int, default=2023)

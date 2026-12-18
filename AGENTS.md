@@ -31,6 +31,10 @@ ReviewCopilot can be driven entirely from the command line or over HTTP, so codi
 # 6. Full-text stage on a folder of PDFs (searched recursively)
 ./reviewcopilot.sh screen --stage ft --pdf-dir ./pdfs --criteria criteria.json --provider openai --model gpt-6-luna --pilot 5
 
+# Optional: a second AI reviewer; conflicts are included, or decided by an arbiter model
+./reviewcopilot.sh screen --stage ta --input records.csv --criteria criteria.json --provider openai --model gpt-6-luna \
+    --second-provider anthropic --second-model claude-haiku-5-5 --conflict arbiter --arbiter-model gpt-6.1-terra --max-cost 20
+
 # 7. Hand the AI includes back to a reference manager (RIS / EndNote XML / BibTeX / PubMed / CSV)
 ./reviewcopilot.sh export --run workspace/results/<job_id> --output includes.ris --decision Include
 
@@ -61,6 +65,7 @@ ReviewCopilot can be driven entirely from the command line or over HTTP, so codi
   - `ft` takes `--pdf-dir DIR`, with optional `--max-chars` and `--keep-references`.
 - **Criteria:** `--criteria FILE`, or `--framework X` with `--criterion Element="text"` (repeatable). Optional: `--additional`, `--strict` (turns off "include when unclear"), `--missing-threshold N`.
 - **Model:** `--provider`, `--model`, plus optional `--effort none|low|medium|high|xhigh` (default `low`), `--temperature`, `--base-url`, `--input-price`, `--output-price`, `--max-output-tokens`. GPT-6 and GPT-5.6 models use `--temperature` only with `--effort none`; current Claude models ignore it. `run_config.json` records what was sent (`temperature_sent`, `effort_sent`). Recommended: `--effort none --temperature 0` for title/abstract and `--effort medium` for full text.
+- **Second AI reviewer (optional):** `--second-model M` (with `--second-provider`, `--second-effort`, `--second-input-price/--second-output-price` if needed; the provider defaults to `--provider`). `--conflict include` (default) includes records the two disagree on. `--conflict arbiter --arbiter-model M` (with `--arbiter-provider` and `--arbiter-effort`, default `medium`) has a third model decide only the conflicts. A reviewer on the same provider reuses `--api-key` and `--base-url`. The results CSV adds `Conflict`, `Reviewer_1_Decision`, `Reviewer_2_Decision`, `Reviewer_2_Rationale` and `Arbiter_*`, and `summary.reviewers` reports the conflicts, the arbiter's decisions and `cost_by_reviewer`. `estimate` and `--max-cost` include the second reviewer, plus the arbiter on an assumed 15% of records.
 - **Agreement with humans:** `--human-col COL --human-include VALUE [--human-include VALUE2]`.
 - **Run control:** `--pilot N`, `--target-n N`, `--seed`, `--workers`, `--max-retries`, `--max-cost USD`, `--out DIR`, `--name` and `--quiet`.
 
@@ -103,7 +108,7 @@ Start with `./reviewcopilot.sh serve --no-browser` (default `http://127.0.0.1:50
 | `POST /api/pdf-folder` | `{"path": "/abs/folder"}` | `upload_id`, `n_files` |
 | `POST /api/upload/pdfs` | multipart `files` (repeat) | `upload_id`, `n_files` |
 | `POST /api/estimate/quick` | `{kind, settings, model, target_n}` | quick estimate |
-| `POST /api/jobs` | `{kind: "ta"|"ft", settings, model}` | `job_id` |
+| `POST /api/jobs` | `{kind: "ta"|"ft", settings, model, reviewers?}` | `job_id` |
 | `GET /api/jobs/<id>[?full=1]` | – | status, progress, cost, summary (+ rows) |
 | `POST /api/jobs/<id>/cancel` | – | ok |
 | `GET /api/jobs/<id>/files`, `/download/<name>` | – | result files |
@@ -115,6 +120,8 @@ Start with `./reviewcopilot.sh serve --no-browser` (default `http://127.0.0.1:50
 | `GET /api/library/<id>/export` | `?which=unique|all|report&format=ris|medline|endnoteXml|endnoteEnl|bibtex|csv|tsv|json` | file |
 | `POST /api/library/<id>/to-screening` | – | an `upload_id` ready for title/abstract screening |
 | `GET /api/jobs/<id>/export` | `?format=ris&decision=Include|Exclude|all` | title/abstract results as a reference file |
+
+Optional `reviewers`: `{"second": <model object>, "conflict": "include" | "arbiter", "arbiter": <model object>}`.
 
 The model object is `{"provider": "openai", "model": "gpt-6-luna", "effort": "low"}`, plus `api_key`, `base_url`, `input_price` and `output_price` if you need them. If `api_key` is omitted, the server uses the provider's environment variable.
 

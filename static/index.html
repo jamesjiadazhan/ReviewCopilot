@@ -93,6 +93,29 @@
       </details>
     </div>
   </div>
+
+  <div class="card" id="reviewersCard">
+    <div class="row between">
+      <h2>Second AI reviewer <span class="muted small">optional</span></h2>
+      <label class="check" style="margin:0"><input type="checkbox" id="rvOn"> Use a second AI reviewer</label>
+    </div>
+    <p class="muted small">Like dual human screening: a second model screens every record independently, and records the two disagree on are either included or decided by a third "arbiter" model. Expect roughly double the cost. In our benchmark of four published reviews, adding Claude Haiku as reviewer 2 raised title/abstract recall of finally included studies from 117 to 119 of 123, but humans had to read about 30% more records.</p>
+    <div id="rvBody" class="hidden">
+      <div class="grid two">
+        <div class="subcard">
+          <h3>Reviewer 2</h3>
+          <div id="rv2Picker"></div>
+        </div>
+        <div class="subcard">
+          <h3>When the two reviewers disagree</h3>
+          <label class="check"><input type="radio" name="rvConflict" value="include" checked> <span><b>Include the record</b>: it goes on to the next stage (highest recall; the usual choice at title/abstract)</span></label>
+          <label class="check"><input type="radio" name="rvConflict" value="arbiter"> <span><b>Ask an arbiter model</b>: a third model screens only the conflicting records, and its decision is final</span></label>
+          <div id="arbBody" class="hidden"><div id="arbPicker"></div></div>
+        </div>
+      </div>
+      <p class="small" id="rvNote"></p>
+    </div>
+  </div>
 </section>
 
 <!-- ============================================================= CRITERIA -->

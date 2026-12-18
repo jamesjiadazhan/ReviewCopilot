@@ -7,6 +7,9 @@ from . import llm, screening
 from .frameworks import resolve_elements
 
 CHARS_PER_TOKEN = 4.0  # rough rule of thumb for English text
+# Quick estimates with an arbiter assume it sees this share of records (two-reviewer
+# conflict rates on the benchmark reviews were about 2-22%); a pilot measures the real rate.
+ASSUMED_CONFLICT_RATE = 0.15
 
 
 def _bootstrap_mean_ci(values, reps=2000, seed=7):
@@ -40,6 +43,16 @@ def job_summary(job):
         "elapsed_sec": round(elapsed, 1),
         "prices": {"input": job.cfg.input_price, "output": job.cfg.output_price},
     }
+    rv = getattr(job, "reviewers", None)
+    if rv:
+        st = job.review_stats
+        both = st["agreed"] + st["conflicts"]
+        s["reviewers"] = {
+            "primary": job.cfg.model, "second": rv["second"].model, "conflict": rv["conflict"],
+            "arbiter": rv["arbiter"].model if rv.get("arbiter") else None,
+            "cost_by_reviewer": {k: round(v, 6) for k, v in job.cost_by_role.items() if k != "arbiter" or rv.get("arbiter")},
+            **st, "conflict_rate": (st["conflicts"] / both) if both else None,
+        }
     if not completed:
         return s
 
@@ -65,11 +78,12 @@ def job_summary(job):
     if job.pilot:
         target = int(job.settings.get("target_n") or 0)
         if target > 0:
-            s["projection"] = project(s, target, job.cfg, job.settings.get("price_overrides"))
+            s["projection"] = project(s, target, job.cfg, job.settings.get("price_overrides"),
+                                      multi=bool(rv))
     return s
 
 
-def project(s, target_n, cfg, price_overrides=None):
+def project(s, target_n, cfg, price_overrides=None, multi=None):
     """Project a summary (per-record figures) to target_n records."""
     per = s.get("cost_per_record", 0.0)
     lo, hi = s.get("cost_per_record_ci", [per, per])
@@ -83,6 +97,13 @@ def project(s, target_n, cfg, price_overrides=None):
     }
     if s.get("include_rate") is not None:
         out["expected_includes"] = s["include_rate"] * target_n
+    if multi is None:
+        multi = bool(s.get("reviewers"))
+    if multi:
+        # Tokens come from several models, so re-pricing them as one model would mislead.
+        out["by_model"] = []
+        out["note"] = "Measured with two AI reviewers (and the arbiter on conflicts); the projection includes all of them."
+        return out
     out["by_model"] = compare_models(s.get("in_tokens_per_record", 0),
                                      s.get("out_tokens_per_record", 0), target_n, cfg, price_overrides)
     return out

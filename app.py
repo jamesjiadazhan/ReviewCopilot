@@ -239,11 +239,12 @@ def create_job():
     try:
         data = _data_for(kind, settings)
         cfg = llm.ModelConfig.from_request(body.get("model") or {})
+        reviewers = jobs.reviewers_from_request(body.get("reviewers"))
     except ValueError as e:
         return err(str(e))
     if settings.get("pilot") and not settings.get("target_n"):
         settings["target_n"] = len(data.get("rows") or data.get("paths") or [])
-    job = jobs.start_job(kind, cfg, settings, data, RESULTS_DIR)
+    job = jobs.start_job(kind, cfg, settings, data, RESULTS_DIR, reviewers)
     return jsonify({"job_id": job.id})
 
 

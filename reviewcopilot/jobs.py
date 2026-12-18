@@ -19,8 +19,37 @@ JOBS = {}
 _JOBS_LOCK = threading.Lock()
 
 
+ROLES = ("primary", "second", "arbiter")
+
+
+def reviewers_from_request(spec, require_key=True):
+    """Optional second AI reviewer and conflict rule.
+
+    spec = {"second": <model object>, "conflict": "include" | "arbiter", "arbiter": <model object>}
+    Returns None (single reviewer) or {"second": ModelConfig, "conflict": ..., "arbiter": ModelConfig | None}."""
+    if not spec or not (spec.get("second") or {}).get("model"):
+        return None
+    rule = spec.get("conflict") or "include"
+    if rule not in ("include", "arbiter"):
+        raise ValueError("conflict must be 'include' or 'arbiter'.")
+    out = {"second": llm.ModelConfig.from_request(spec["second"], require_key=require_key),
+           "conflict": rule, "arbiter": None}
+    if rule == "arbiter":
+        if not (spec.get("arbiter") or {}).get("model"):
+            raise ValueError("Choose an arbiter model, or include records the reviewers disagree on.")
+        out["arbiter"] = llm.ModelConfig.from_request(spec["arbiter"], require_key=require_key)
+    return out
+
+
+def reviewers_public(rv):
+    if not rv:
+        return None
+    return {"second": rv["second"].public(), "conflict": rv["conflict"],
+            "arbiter": rv["arbiter"].public() if rv.get("arbiter") else None}
+
+
 class Job:
-    def __init__(self, kind, cfg, settings, out_root):
+    def __init__(self, kind, cfg, settings, out_root, reviewers=None):
         self.id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.kind = kind                    # "ta" or "ft"
         self.cfg = cfg                      # llm.ModelConfig
@@ -46,17 +75,38 @@ class Job:
         self.out_dir = os.path.join(out_root, self.id)
         self.lock = threading.Lock()
         self.summary = None
+        # Optional second reviewer / arbiter (see reviewers_from_request).
+        self.reviewers = reviewers or None
+        self.cost_by_role = {r: 0.0 for r in ROLES}
+        self.review_stats = {"agreed": 0, "conflicts": 0, "included_on_conflict": 0,
+                             "arbiter_include": 0, "arbiter_exclude": 0, "arbiter_failed": 0}
+
+    def cfg_for(self, role):
+        if role == "primary" or not self.reviewers:
+            return self.cfg
+        return self.reviewers[role]
+
+    def model_label(self):
+        if not self.reviewers:
+            return self.cfg.model
+        lab = f"{self.cfg.model} + {self.reviewers['second'].model}"
+        if self.reviewers.get("arbiter"):
+            lab += f" (arbiter {self.reviewers['arbiter'].model})"
+        return lab
 
     def add_log(self, msg):
         with self.lock:
             self.log.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
             self.log = self.log[-300:]
 
-    def add_usage(self, res):
+    def add_usage(self, res, role="primary"):
+        c = self.cfg_for(role).cost(res.input_tokens, res.output_tokens)
         with self.lock:
             self.in_tokens += res.input_tokens
             self.out_tokens += res.output_tokens
-            self.cost += self.cfg.cost(res.input_tokens, res.output_tokens)
+            self.cost += c
+            self.cost_by_role[role] += c
+        return c
 
     def snapshot(self, full=False):
         with self.lock:
@@ -68,7 +118,9 @@ class Job:
                 "ai_total": self.ai_total, "ai_done": self.ai_done,
                 "in_tokens": self.in_tokens, "out_tokens": self.out_tokens,
                 "cost": round(self.cost, 6), "elapsed": round(elapsed, 1),
-                "model": self.cfg.model, "provider": self.cfg.provider,
+                "model": self.model_label(), "provider": self.cfg.provider,
+                "reviewers": reviewers_public(self.reviewers),
+                "review_stats": self.review_stats if self.reviewers else None,
                 "n_errors": len(self.errors), "log": self.log[-40:],
                 "summary": self.summary,
             }
@@ -78,8 +130,8 @@ class Job:
             return d
 
 
-def start_job(kind, cfg, settings, data, out_root):
-    job = Job(kind, cfg, settings, out_root)
+def start_job(kind, cfg, settings, data, out_root, reviewers=None):
+    job = Job(kind, cfg, settings, out_root, reviewers)
     with _JOBS_LOCK:
         JOBS[job.id] = job
     target = _run_ta if kind == "ta" else _run_ft
@@ -140,12 +192,12 @@ def _run_ta(job, data):
     job.total = len(rows)
     job.ai_total = len(to_screen)
     job.add_log(f"{len(pre_excluded)} record(s) excluded before AI (title keywords / abstract length); "
-                f"{len(to_screen)} sent to {job.cfg.model}.")
+                f"{len(to_screen)} sent to {job.model_label()}.")
 
     results = {}
     for rec in pre_excluded:
-        results[rec["id"]] = _ta_row(rec, elements, {"Decision": "Exclude", "Rationale": rec["pre_ai_reason"]},
-                                     stage="Pre-AI")
+        results[rec["id"]] = _ta_row(rec, elements, {"Decision": "Exclude", "Rationale": rec["pre_ai_reason"],
+                                                     "_review": _blank_review(job)}, stage="Pre-AI")
         job.units.append({"id": rec["id"], "in": 0, "out": 0, "cost": 0.0, "decision": "Exclude", "ai": False})
     job.done = len(pre_excluded)
 
@@ -154,7 +206,7 @@ def _run_ta(job, data):
     workers = max(1, min(int(s.get("workers", 4)), 16))
 
     def work(batch):
-        return _screen_batch(job, batch, elements, s)
+        return _screen_ta_reviewers(job, batch, elements, s)
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -162,8 +214,8 @@ def _run_ta(job, data):
             for fut in as_completed(futures):
                 for rec, out, usage in fut.result():
                     if out.get("_cancelled"):
-                        results[rec["id"]] = _ta_row(rec, elements, {"Rationale": "Run was cancelled before this record was screened."},
-                                                     stage="Not screened")
+                        results[rec["id"]] = _ta_row(rec, elements, {"Rationale": "Run was cancelled before this record was screened.",
+                                                                     "_review": _blank_review(job)}, stage="Not screened")
                         continue
                     results[rec["id"]] = _ta_row(rec, elements, out, stage="AI" if usage else "Error")
                     job.units.append({"id": rec["id"], "in": usage[0] if usage else 0,
@@ -188,12 +240,14 @@ def _ta_row(rec, elements, out, stage):
                           else ("Not screened" if stage == "Not screened" else "Error"))
     row["AI_Rationale"] = out.get("Rationale", "")
     row["Stage"] = stage
+    for k, v in (out.get("_review") or {}).items():
+        row[k] = v
     if "human" in rec:
         row["Human_Decision"] = rec["human"]
     return row
 
 
-def _screen_batch(job, batch, elements, s, depth=0):
+def _screen_batch(job, batch, elements, s, depth=0, role="primary"):
     """Screen one batch. Returns [(record, output_dict, (in,out,cost) | None)].
 
     Retries up to max_retries times; records the model skipped or mangled are
@@ -207,9 +261,8 @@ def _screen_batch(job, batch, elements, s, depth=0):
         if job.cancel.is_set():
             break
         try:
-            res = llm.complete(job.cfg, screening.SYSTEM_PROMPT, prompt)
-            job.add_usage(res)
-            cost = job.cfg.cost(res.input_tokens, res.output_tokens)
+            res = llm.complete(job.cfg_for(role), screening.SYSTEM_PROMPT, prompt)
+            cost = job.add_usage(res, role)
             items = screening.results_list(screening.parse_json_response(res.text))
             by_id = {str(it.get("id", "")).strip(): it for it in items if isinstance(it, dict)}
             if len(batch) == 1 and len(items) == 1 and batch[0]["id"] not in by_id:
@@ -222,28 +275,128 @@ def _screen_batch(job, batch, elements, s, depth=0):
             if missing:
                 job.add_log(f"Model skipped {len(missing)} id(s) in a batch; retrying them individually.")
                 for r in missing:
-                    out.extend(_screen_batch(job, [r], elements, s, depth + 1) if depth < 2
+                    out.extend(_screen_batch(job, [r], elements, s, depth + 1, role) if depth < 2
                                else [(r, {"Rationale": "Model did not return this id."}, None)])
             return out
         except llm.LLMError as e:
             job.cancel.set()
             job.errors.append({"ids": [r["id"] for r in batch], "error": str(e)})
-            job.add_log(f"Stopping: {e}")
+            job.add_log(f"Stopping ({_role_name(job, role)}): {e}")
             raise
         except Exception as e:  # noqa: BLE001
             last_err = f"{type(e).__name__}: {e}"
-            job.errors.append({"ids": [r["id"] for r in batch], "attempt": attempt, "error": last_err})
-            job.add_log(f"Batch of {len(batch)} failed (attempt {attempt}/{max_retries}): {last_err[:200]}")
+            job.errors.append({"ids": [r["id"] for r in batch], "attempt": attempt, "error": last_err,
+                               **({"reviewer": role} if job.reviewers else {})})
+            job.add_log(f"{_role_name(job, role) + ': ' if job.reviewers else ''}Batch of {len(batch)} failed (attempt {attempt}/{max_retries}): {last_err[:200]}")
             time.sleep(min(2 ** attempt, 20))
     if len(batch) > 1 and depth < 2 and not job.cancel.is_set():
         job.add_log(f"Splitting a failing batch of {len(batch)} into single articles.")
         out = []
         for r in batch:
-            out.extend(_screen_batch(job, [r], elements, s, depth + 1))
+            out.extend(_screen_batch(job, [r], elements, s, depth + 1, role))
         return out
     if not last_err:
         return [(r, {"_cancelled": True}, None) for r in batch]
     return [(r, {"Rationale": f"Not completed: {last_err}"}, None) for r in batch]
+
+
+# ------------------------------------------------- second reviewer / arbiter
+
+def _role_name(job, role):
+    return {"primary": "Reviewer 1", "second": "Reviewer 2", "arbiter": "Arbiter"}[role] + f" ({job.cfg_for(role).model})"
+
+
+def _blank_review(job):
+    """Per-reviewer columns in a fixed order (empty until filled)."""
+    if not job.reviewers:
+        return {}
+    cols = ["Conflict", "Reviewer_1_Decision", "Reviewer_2_Decision", "Reviewer_2_Rationale"]
+    if job.reviewers["conflict"] == "arbiter":
+        cols += ["Arbiter_Decision", "Arbiter_Rationale"]
+    return {c: "" for c in cols}
+
+
+def _final(out, usage):
+    """'Include' / 'Exclude' from one reviewer, or None if it gave no usable decision."""
+    if usage in (None, "cancelled") or out.get("_cancelled"):
+        return None
+    d = screening.normalize_decision(out.get("Decision", out.get("AI_Decision")))
+    return d if d in ("Include", "Exclude") else None
+
+
+def _sum_usage(*us):
+    us = [u for u in us if u and u != "cancelled"]
+    if not us:
+        return None
+    return tuple(sum(u[i] for u in us) for i in range(3))
+
+
+def _combine(job, rec_key, a, b, arbiter_call):
+    """Combine two reviewers' (out, usage) for one record.
+
+    a, b: (out_dict, usage) - out uses 'Decision'/'Rationale' keys.
+    arbiter_call: function () -> (out, usage) used only on a conflict when the rule is 'arbiter'.
+    Returns (out, usage) with out['_review'] holding the per-reviewer columns."""
+    (oa, ua), (ob, ub) = a, b
+    da, db = _final(oa, ua), _final(ob, ub)
+    review = {**_blank_review(job), "Reviewer_1_Decision": da or "Error", "Reviewer_2_Decision": db or "Error",
+              "Reviewer_2_Rationale": ob.get("Rationale", "")}
+    usage = _sum_usage(ua, ub)
+    base = oa if da else ob
+    if da and da == db:
+        with job.lock:
+            job.review_stats["agreed"] += 1
+        return {**base, "_review": {**review, "Conflict": "no"}}, usage
+    if da is None and db is None:
+        return {**oa, "_review": {**review, "Conflict": ""}}, None
+    with job.lock:
+        job.review_stats["conflicts"] += 1
+    who = "reviewer 1" if da == "Include" else "reviewer 2" if db == "Include" else "neither reviewer"
+    if job.reviewers["conflict"] == "arbiter":
+        oc, uc = arbiter_call()
+        dc = _final(oc, uc)
+        usage = _sum_usage(usage, uc)
+        review.update({"Arbiter_Decision": dc or "Error", "Arbiter_Rationale": oc.get("Rationale", "")})
+        with job.lock:
+            job.review_stats["arbiter_" + (dc.lower() if dc else "failed")] += 1
+        if dc:
+            out = {**base, "Decision": dc,
+                   "Rationale": f"Reviewers disagreed ({who} included); the arbiter ({job.reviewers['arbiter'].model}) "
+                                f"decided {dc}: {oc.get('Rationale', '')}"}
+        else:
+            out = {**base, "Decision": "Include",
+                   "Rationale": "Reviewers disagreed and the arbiter gave no decision; included so a human checks it."}
+    else:
+        with job.lock:
+            job.review_stats["included_on_conflict"] += 1
+        out = {**base, "Decision": "Include",
+               "Rationale": f"Reviewers disagreed ({who} included); included so it goes on to the next stage. "
+                            f"Reviewer 1: {oa.get('Rationale', '')} | Reviewer 2: {ob.get('Rationale', '')}"}
+    return {**out, "_review": {**review, "Conflict": "yes"}}, usage or (0, 0, 0.0)
+
+
+def _screen_ta_reviewers(job, batch, elements, s):
+    first = _screen_batch(job, batch, elements, s, role="primary")
+    if not job.reviewers:
+        return first
+    second = {r["id"]: (o, u) for r, o, u in _screen_batch(job, batch, elements, s, role="second")}
+    # Records the two reviewers disagree on, screened together by the arbiter (one call per batch).
+    conflicted = [r for r, o, u in first
+                  if not o.get("_cancelled") and r["id"] in second
+                  and (_final(o, u) or _final(*second[r["id"]])) and _final(o, u) != _final(*second[r["id"]])]
+    arb = {}
+    if conflicted and job.reviewers["conflict"] == "arbiter" and not job.cancel.is_set():
+        arb = {r["id"]: (o, u) for r, o, u in _screen_batch(job, conflicted, elements, s, role="arbiter")}
+    out = []
+    for rec, oa, ua in first:
+        ob_ub = second.get(rec["id"], ({"_cancelled": True}, None))
+        if oa.get("_cancelled") or ob_ub[0].get("_cancelled"):
+            out.append((rec, {"_cancelled": True}, None))
+            continue
+        o, u = _combine(job, rec["id"], (oa, ua), ob_ub,
+                        lambda rid=rec["id"]: arb.get(rid, ({"Rationale": "Arbiter not run."}, None)))
+        out.append((rec, o, u))
+    return out
 
 
 # ------------------------------------------------------------ full text
@@ -266,6 +419,7 @@ def _run_ft(job, data):
     def work(path):
         name = os.path.basename(path)
         base = {"file_name": name, "title": ""}
+        blank = _blank_review(job)
         if job.cancel.is_set():
             return path, {**base, "AI_Decision": "Not screened", "AI_Rationale": "Run was cancelled before this article was screened."}, "cancelled"
         try:
@@ -273,39 +427,56 @@ def _run_ft(job, data):
         except Exception as e:  # noqa: BLE001
             return path, {**base, "AI_Decision": "Error", "AI_Rationale": f"Could not read PDF: {e}"}, None
         prompt = screening.ft_prompt(name, text, elements, s["framework"], s.get("criteria", {}), s)
-        last = ""
-        for attempt in range(1, max_retries + 1):
-            if job.cancel.is_set():
-                break
-            try:
-                res = llm.complete(job.cfg, screening.SYSTEM_PROMPT, prompt)
-                job.add_usage(res)
-                items = screening.results_list(screening.parse_json_response(res.text))
-                out = items[0] if items else {}
-                row = {"file_name": name, "title": out.get("title", "")}
-                for key, _, _ in elements:
-                    row[key] = out.get(key, "")
-                row["AI_Decision"] = screening.normalize_decision(out.get("Decision"))
-                row["AI_Rationale"] = out.get("Rationale", "")
-                row["Pages"] = pages
-                row["Text_notes"] = "; ".join(notes)
-                return path, row, (res.input_tokens, res.output_tokens,
-                                   job.cfg.cost(res.input_tokens, res.output_tokens))
-            except llm.LLMError as e:
-                job.cancel.set()
-                job.add_log(f"Stopping: {e}")
-                job.errors.append({"file": name, "error": str(e)})
-                raise
-            except Exception as e:  # noqa: BLE001
-                last = f"{type(e).__name__}: {e}"
-                job.errors.append({"file": name, "attempt": attempt, "error": last})
-                job.add_log(f"{name} failed (attempt {attempt}/{max_retries}): {last[:200]}")
-                time.sleep(min(2 ** attempt, 20))
-        if not last:
+
+        def call(role):
+            """-> (out dict with Decision/Rationale/title/elements, usage | None | 'cancelled')"""
+            last = ""
+            for attempt in range(1, max_retries + 1):
+                if job.cancel.is_set():
+                    break
+                try:
+                    res = llm.complete(job.cfg_for(role), screening.SYSTEM_PROMPT, prompt)
+                    cost = job.add_usage(res, role)
+                    items = screening.results_list(screening.parse_json_response(res.text))
+                    return (items[0] if items else {}), (res.input_tokens, res.output_tokens, cost)
+                except llm.LLMError as e:
+                    job.cancel.set()
+                    job.add_log(f"Stopping{' (' + _role_name(job, role) + ')' if job.reviewers else ''}: {e}")
+                    job.errors.append({"file": name, "error": str(e)})
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    last = f"{type(e).__name__}: {e}"
+                    job.errors.append({"file": name, "attempt": attempt, "error": last,
+                                       **({"reviewer": role} if job.reviewers else {})})
+                    job.add_log(f"{_role_name(job, role) + ': ' if job.reviewers else ''}{name} failed "
+                                f"(attempt {attempt}/{max_retries}): {last[:200]}")
+                    time.sleep(min(2 ** attempt, 20))
+            if not last:
+                return {"_cancelled": True}, "cancelled"
+            return {"Rationale": f"Not completed: {last}"}, None
+
+        out, usage = call("primary")
+        if job.reviewers and usage != "cancelled":
+            ob, ub = call("second")
+            if ub == "cancelled":
+                out, usage = {"_cancelled": True}, "cancelled"
+            else:
+                out, usage = _combine(job, name, (out, usage), (ob, ub), lambda: call("arbiter"))
+        if usage == "cancelled" or out.get("_cancelled"):
             return path, {**base, "AI_Decision": "Not screened", "AI_Rationale": "Run was cancelled before this article was screened.",
-                          "Text_notes": "; ".join(notes)}, "cancelled"
-        return path, {**base, "AI_Decision": "Error", "AI_Rationale": f"Not completed: {last}",
-                      "Text_notes": "; ".join(notes)}, None
+                          **blank, "Text_notes": "; ".join(notes)}, "cancelled"
+        if usage is None:
+            return path, {**base, "AI_Decision": "Error", "AI_Rationale": out.get("Rationale", "Not completed"),
+                          **blank, **(out.get("_review") or {}), "Text_notes": "; ".join(notes)}, None
+        row = {"file_name": name, "title": out.get("title", "")}
+        for key, _, _ in elements:
+            row[key] = out.get(key, "")
+        row["AI_Decision"] = screening.normalize_decision(out.get("Decision"))
+        row["AI_Rationale"] = out.get("Rationale", "")
+        row.update(out.get("_review") or {})
+        row["Pages"] = pages
+        row["Text_notes"] = "; ".join(notes)
+        return path, row, usage
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -365,7 +536,8 @@ def _finalize(job):
     with open(os.path.join(job.out_dir, "run_config.json"), "w", encoding="utf-8") as f:
         json.dump({"job_id": job.id, "kind": job.kind, "pilot": job.pilot,
                    "status": getattr(job, "status_pending", job.status),
-                   "model": job.cfg.public(), "settings": safe_settings, "summary": job.summary},
+                   "model": job.cfg.public(), "reviewers": reviewers_public(job.reviewers),
+                   "settings": safe_settings, "summary": job.summary},
                   f, indent=2, default=str)
     job.add_log(f"Saved results to {job.out_dir}")
 

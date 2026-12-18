@@ -111,11 +111,13 @@ function onModel(initial = false) {
           ? "This model only runs at its default temperature, so the Temperature setting is not sent."
           : "This model uses your Temperature setting only when Reasoning effort is “None” (Advanced)."}` : "")
     + (m && m.note ? `<br><span class="tag">note</span> ${esc(m.note)}` : "");
-  updatePill();
+  updateRvNote();
 }
 function updatePill() {
   const p = S.catalog.providers[$("provider").value];
-  $("modelPill").textContent = `${p.label.split(" (")[0]} · ${currentModelId() || "no model"}`;
+  if (!p) return; // providers not filled in yet (start-up)
+  $("modelPill").textContent = `${p.label.split(" (")[0]} · ${currentModelId() || "no model"}`
+    + ($("rvOn").checked && $("arb-model") ? reviewersLabel() : "");
 }
 function savePriceFromInputs() {
   const key = `${$("provider").value}:${currentModelId()}`;
@@ -162,6 +164,135 @@ function persistModelFields() {
   const base = $("baseUrl").value.trim();
   if (base && base !== S.catalog.providers[p].base_url) store.set("baseUrl." + p, base); else store.del("baseUrl." + p);
   store.set("adv", { temperature: $("temperature").value, effort: $("effort").value, maxTokens: $("maxTokens").value });
+}
+
+// ------------------------------------------- second reviewer & arbiter
+const RV_DEFAULTS = {
+  rv2: { provider: "anthropic", model: "claude-haiku-5-5", effort: "low" },
+  arb: { provider: "openai", model: "gpt-6.1-terra", effort: "medium" },
+};
+const ASSUMED_CONFLICT_RATE = 0.15; // quick estimates only; a pilot measures the real rate
+function rvState() { return store.get("rv", { on: false, conflict: "include", rv2: { ...RV_DEFAULTS.rv2 }, arb: { ...RV_DEFAULTS.arb } }); }
+function saveRv() {
+  const st = rvState();
+  st.on = $("rvOn").checked;
+  st.conflict = document.querySelector('input[name="rvConflict"]:checked').value;
+  ["rv2", "arb"].forEach((k) => {
+    const g = (f) => $(`${k}-${f}`);
+    st[k] = { provider: g("provider").value, model: g("model").value, custom: g("custom").value.trim(), effort: g("effort").value,
+      baseUrl: g("baseUrl").value.trim(), priceIn: g("priceIn").value, priceOut: g("priceOut").value };
+  });
+  store.set("rv", st);
+}
+function pickerModelId(k) { return $(`${k}-model`).value === "__custom" ? $(`${k}-custom`).value.trim() : $(`${k}-model`).value; }
+function buildPicker(k) {
+  const effortOpts = [["default", "Model default"], ["none", "None"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"]]
+    .map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
+  $(k === "rv2" ? "rv2Picker" : "arbPicker").innerHTML = `
+    <div class="grid two">
+      <label>Provider <select id="${k}-provider">${Object.entries(S.catalog.providers).map(([p, i]) => `<option value="${p}">${esc(i.label)}</option>`).join("")}</select></label>
+      <label>Reasoning effort <select id="${k}-effort">${effortOpts}</select></label>
+    </div>
+    <label>Model <select id="${k}-model"></select></label>
+    <label class="hidden" id="${k}-customWrap">Model ID <input id="${k}-custom"></label>
+    <label>API key <span class="muted" id="${k}-keyHint"></span><input id="${k}-key" type="password" autocomplete="off" placeholder="Leave blank to reuse the key for this provider"></label>
+    <label class="hidden" id="${k}-baseWrap">Base URL <input id="${k}-baseUrl"></label>
+    <div class="grid two">
+      <label>Input $/1M tokens <input id="${k}-priceIn" type="number" min="0" step="0.01"></label>
+      <label>Output $/1M tokens <input id="${k}-priceOut" type="number" min="0" step="0.01"></label>
+    </div>
+    <div class="row"><button class="secondary small-btn" id="${k}-test">Test connection</button><span id="${k}-testResult" class="small"></span></div>`;
+  const st = rvState()[k] || RV_DEFAULTS[k];
+  const g = (f) => $(`${k}-${f}`);
+  const fillModels = (keepModel) => {
+    const p = g("provider").value;
+    g("model").innerHTML = modelsFor(p).map((m) => `<option value="${esc(m.id)}">${esc(m.label)} — ${esc(m.id)}</option>`).join("") + `<option value="__custom">Other model ID…</option>`;
+    if (keepModel && [...g("model").options].some((o) => o.value === keepModel)) g("model").value = keepModel;
+    const info = S.catalog.providers[p];
+    g("baseWrap").classList.toggle("hidden", p !== "custom");
+    if (!g("baseUrl").value || !keepModel) g("baseUrl").value = info.base_url;
+    g("keyHint").textContent = info.env_key_set ? `(or ${info.env_key} from your environment)` : `(or set ${info.env_key})`;
+    g("key").value = S.keys[p] ?? store.get(keyStoreName(p), "");
+  };
+  const onPickModel = (keepPrices) => {
+    g("customWrap").classList.toggle("hidden", g("model").value !== "__custom");
+    if (!keepPrices) {
+      const p = g("provider").value, id = pickerModelId(k), m = catalogModel(p, id), ov = S.priceOverrides[`${p}:${id}`] || {};
+      g("priceIn").value = ov.input ?? (m ? m.input : 0); g("priceOut").value = ov.output ?? (m ? m.output : 0);
+    }
+    updateRvNote();
+  };
+  g("provider").value = st.provider in S.catalog.providers ? st.provider : RV_DEFAULTS[k].provider;
+  g("baseUrl").value = st.baseUrl || "";
+  fillModels(st.model || RV_DEFAULTS[k].model);
+  g("custom").value = st.custom || "";
+  g("effort").value = st.effort || RV_DEFAULTS[k].effort;
+  const hasSavedPrices = st.priceIn !== undefined && st.priceIn !== "";
+  onPickModel(false);
+  if (hasSavedPrices && st.model === g("model").value) { g("priceIn").value = st.priceIn; g("priceOut").value = st.priceOut; }
+  g("provider").addEventListener("change", () => { fillModels(null); onPickModel(false); saveRv(); });
+  g("model").addEventListener("change", () => { onPickModel(false); saveRv(); });
+  g("custom").addEventListener("input", () => { onPickModel(false); saveRv(); });
+  ["effort", "baseUrl", "priceIn", "priceOut"].forEach((f) => g(f).addEventListener("change", () => { saveRv(); updateRvNote(); }));
+  g("key").addEventListener("change", () => {
+    const p = g("provider").value; S.keys[p] = g("key").value.trim();
+    if (p === $("provider").value) $("apiKey").value = S.keys[p];
+    persistModelFields();
+  });
+  g("test").addEventListener("click", async () => {
+    busy(g("test"), true, "Testing…"); g("testResult").textContent = "";
+    try {
+      const r = await api("/api/test-connection", { body: pickerPayload(k) });
+      g("testResult").innerHTML = `<span class="dec-Include">Connected.</span> ${money(r.cost)}`;
+    } catch (err) { g("testResult").innerHTML = `<span class="dec-Exclude">${esc(err.message)}</span>`; } finally { busy(g("test"), false); }
+  });
+}
+function pickerPayload(k) {
+  const g = (f) => $(`${k}-${f}`);
+  const p = g("provider").value;
+  const sameAsMain = p === $("provider").value;
+  return {
+    provider: p, model: pickerModelId(k),
+    api_key: g("key").value.trim() || (sameAsMain ? $("apiKey").value.trim() : "") || S.keys[p] || "",
+    base_url: p === "custom" ? g("baseUrl").value.trim() : (sameAsMain ? $("baseUrl").value.trim() : ""),
+    temperature: $("temperature").value, effort: g("effort").value, max_output_tokens: $("maxTokens").value,
+    input_price: g("priceIn").value, output_price: g("priceOut").value,
+  };
+}
+function reviewersPayload() {
+  if (!$("rvOn").checked) return null;
+  const conflict = document.querySelector('input[name="rvConflict"]:checked').value;
+  return { second: pickerPayload("rv2"), conflict, arbiter: conflict === "arbiter" ? pickerPayload("arb") : null };
+}
+function reviewersExtraPerRecord(inTok, outTok) {
+  const rv = reviewersPayload(); if (!rv) return 0;
+  const c = (m) => (inTok * (+m.input_price || 0) + outTok * (+m.output_price || 0)) / 1e6;
+  return c(rv.second) + (rv.arbiter ? ASSUMED_CONFLICT_RATE * c(rv.arbiter) : 0);
+}
+function reviewersLabel() {
+  const rv = reviewersPayload(); if (!rv) return "";
+  return ` + ${rv.second.model}` + (rv.arbiter ? ` (arbiter ${rv.arbiter.model})` : " (include on conflict)");
+}
+function updateRvNote() {
+  if (!$("rv2-model") || !$("arb-model")) return updatePill(); // pickers still being built
+  const on = $("rvOn").checked;
+  $("rvBody").classList.toggle("hidden", !on);
+  const conflict = document.querySelector('input[name="rvConflict"]:checked').value;
+  $("arbBody").classList.toggle("hidden", conflict !== "arbiter");
+  if (on) {
+    const same = $("rv2-provider").value === $("provider").value && pickerModelId("rv2") === currentModelId();
+    $("rvNote").innerHTML = same
+      ? `<span class="tag">same model</span> Reviewer 2 is an independent re-run of the same model. With temperature 0 and reasoning off the two runs will mostly agree; a different model gives a more independent second opinion.`
+      : `Every record is screened by <b>${esc(currentModelId())}</b> and <b>${esc(pickerModelId("rv2"))}</b>. `
+        + (conflict === "arbiter" ? `Conflicts go to <b>${esc(pickerModelId("arb"))}</b>, whose decision is final.` : `Conflicts are included.`)
+        + ` Results show each reviewer's decision and a Conflict column.`;
+  }
+  updatePill();
+}
+function validateReviewers() {
+  const rv = reviewersPayload(); if (!rv) return;
+  if (!rv.second.model) throw new Error("Choose a model for reviewer 2 (tab 1), or switch the second reviewer off.");
+  if (rv.arbiter && !rv.arbiter.model) throw new Error("Choose an arbiter model (tab 1).");
 }
 
 // ----------------------------------------------------------- frameworks
@@ -331,6 +462,7 @@ function validateCommon() {
   if (!currentElements().length) throw new Error("Define your framework elements in tab 2.");
   const crit = criteriaPayload();
   if (!Object.values(crit).some((v) => v.trim())) throw new Error("Write at least one criterion in tab 2.");
+  validateReviewers();
 }
 
 // ------------------------------------------------------------- run jobs
@@ -338,7 +470,7 @@ async function startJob(kind, settings, mountId, btn) {
   try {
     validateCommon(); persistModelFields();
     busy(btn, true, "Starting…");
-    const r = await api("/api/jobs", { body: { kind, settings, model: modelPayload() } });
+    const r = await api("/api/jobs", { body: { kind, settings, model: modelPayload(), reviewers: reviewersPayload() } });
     toast(settings.pilot ? "Pilot started" : "Screening started");
     watchJob(r.job_id, mountId);
     return r.job_id;
@@ -370,6 +502,8 @@ function jobCard(j) {
   const s = j.summary || {};
   const title = `${j.pilot ? "Pilot · " : ""}${j.kind === "ta" ? "Title/abstract" : "Full-text"} screening`;
   let extra = "";
+  if (s.reviewers) extra += reviewersBlock(s.reviewers);
+  else if (j.review_stats && j.reviewers) extra += `<p class="small muted">Two reviewers: ${num(j.review_stats.agreed)} agreed, ${num(j.review_stats.conflicts)} conflicts so far.</p>`;
   if (s.agreement) extra += agreementBlock(s.agreement);
   if (j.status === "error" && j.message) extra += `<div class="callout">${esc(j.message)}</div>`;
   return `<div class="card job" data-id="${j.id}">
@@ -399,6 +533,15 @@ function jobCard(j) {
       <span class="muted">The AI decision is added as a label, a keyword and a note.</span>
     </div>` : ""}
   </div>`;
+}
+function reviewersBlock(r) {
+  const res = r.conflict === "arbiter"
+    ? `arbiter ${esc(r.arbiter)}: ${num(r.arbiter_include)} included, ${num(r.arbiter_exclude)} excluded${r.arbiter_failed ? `, ${num(r.arbiter_failed)} no decision (included)` : ""}`
+    : `${num(r.included_on_conflict)} included`;
+  const cost = Object.entries(r.cost_by_reviewer || {}).map(([k, v]) => `${({ primary: "reviewer 1", second: "reviewer 2", arbiter: "arbiter" })[k]} ${money(v)}`).join(" · ");
+  return `<div class="callout info"><b>Two AI reviewers</b>: ${esc(r.primary)} + ${esc(r.second)}
+    <div class="stats">${stat("Agreed", num(r.agreed))}${stat("Conflicts", `${num(r.conflicts)} (${pct(r.conflict_rate)})`)}</div>
+    <span class="small">Conflicts: ${res}. Cost: ${cost}.</span></div>`;
 }
 function writableFormats() { return (S.formats || []).filter((f) => f.write && f.id !== "endnoteEnlX"); }
 function stat(k, v) { return `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
@@ -476,8 +619,9 @@ async function runQuick(kind, btn) {
     const target = kind === "ta" ? (+$("taTargetN").value || null) : (+$("ftTargetN").value || expectedFullTexts() || null);
     const r = await api("/api/estimate/quick", { body: { kind, settings, model: modelPayload(), target_n: target, price_overrides: S.priceOverrides } });
     const cur = r.by_model.find((m) => m.provider === $("provider").value && m.model === currentModelId());
-    const perRec = (r.in_tokens_per_record * +$("priceIn").value + r.out_tokens_per_record * +$("priceOut").value) / 1e6;
-    const summary = { source: "quick", model: currentModelId(), n_records: r.n_records, cost_per_record: perRec, in_tokens_per_record: r.in_tokens_per_record,
+    const extra = reviewersExtraPerRecord(r.in_tokens_per_record, r.out_tokens_per_record);
+    const perRec = (r.in_tokens_per_record * +$("priceIn").value + r.out_tokens_per_record * +$("priceOut").value) / 1e6 + extra;
+    const summary = { source: "quick", model: currentModelId() + reviewersLabel(), reviewers_note: extra ? `Includes reviewer 2${reviewersPayload().arbiter ? ` and the arbiter on an assumed ${Math.round(ASSUMED_CONFLICT_RATE * 100)}% of records` : ""}.` : "", n_records: r.n_records, cost_per_record: perRec, in_tokens_per_record: r.in_tokens_per_record,
       out_tokens_per_record: r.out_tokens_per_record, projection: { target_n: r.target_n, cost: perRec * r.target_n, input_tokens: r.input_tokens, output_tokens: r.output_tokens, by_model: r.by_model }, n_pre_ai_excluded: r.n_pre_ai_excluded, _cur: cur };
     if (kind === "ta" && S.taPilot && S.taPilot.source === "pilot" && !confirm("Replace the title/abstract pilot result with a quick estimate?")) return;
     if (kind === "ft" && S.ftPilot && S.ftPilot.source === "pilot" && !confirm("Replace the full-text pilot result with a quick estimate?")) return;
@@ -523,11 +667,14 @@ function costBlock(kind, p) {
     </div>
     ${kind === "ft" && p.include_rate !== null && p.include_rate !== undefined ? `<p class="small">Pilot include rate at full text: ${pct(p.include_rate)}.</p>` : ""}
     ${!isQuick ? `<p class="small muted">Pilot: ${num(p.n_records)} ${unit}s (${num(p.n_ai || 0)} sent to the model${p.n_pre_ai_excluded ? `, ${num(p.n_pre_ai_excluded)} excluded before AI at no cost` : ""}${p.n_errors ? `, ${p.n_errors} not completed` : ""}), actual spend ${money(p.cost)}.</p>` : `<p class="small muted">Assumes ~4 characters per token and the output length set on the server (${num(p.out_tokens_per_record)} tokens per ${unit}). Run a pilot for measured numbers.</p>`}
+    ${p.reviewers_note ? `<p class="small"><span class="tag">2 reviewers</span> ${esc(p.reviewers_note)} The model comparison below prices one model only.</p>` : ""}
+    ${p.reviewers ? reviewersBlock(p.reviewers) : ""}
     ${p.agreement ? agreementBlock(p.agreement) : ""}
-    <details ${isQuick ? "open" : ""}><summary>Compare models using the same token counts</summary>
+    ${proj.note ? `<p class="small muted">${esc(proj.note)}</p>` : ""}
+    ${(proj.by_model || []).length ? `<details ${isQuick ? "open" : ""}><summary>Compare models using the same token counts</summary>
       <div class="callout">Re-pricing assumes every model uses the same number of tokens as the ${isQuick ? "estimate" : "pilot model"}. In practice tokenizers differ by roughly ±30%, and reasoning models can produce many more output tokens. Run a short pilot with the model you plan to use before committing.</div>
       <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Model</th><th class="num">$/1M in / out</th><th class="num">Projected</th><th></th></tr></thead><tbody>${table}</tbody></table></div>
-    </details>
+    </details>` : ""}
   </div>`;
 }
 async function reproject(kind, target) {
@@ -699,6 +846,8 @@ function bind() {
   $("taQuick").addEventListener("click", () => runQuick("ta", $("taQuick")));
   $("ftQuick").addEventListener("click", () => runQuick("ft", $("ftQuick")));
   $("taQuick2").addEventListener("click", () => runQuick("ta", $("taQuick2")));
+  $("rvOn").addEventListener("change", () => { saveRv(); updateRvNote(); });
+  document.querySelectorAll('input[name="rvConflict"]').forEach((r) => r.addEventListener("change", () => { saveRv(); updateRvNote(); }));
   $("ftQuick2").addEventListener("click", () => runQuick("ft", $("ftQuick2")));
 }
 function restoreFields(defaultKeywords) {
@@ -722,7 +871,12 @@ async function init() {
   $("pricesAsOf").textContent = cat.prices_as_of;
   restoreFields(fw.default_exclusion_keywords);
   bind();
+  const rv = rvState();
+  $("rvOn").checked = !!rv.on;
+  document.querySelector(`input[name="rvConflict"][value="${rv.conflict === "arbiter" ? "arbiter" : "include"}"]`).checked = true;
+  buildPicker("rv2"); buildPicker("arb");
   fillProviders();
+  updateRvNote();
   renderPriceTable();
   renderFrameworks();
   renderFormatsTable();

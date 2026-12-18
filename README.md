@@ -72,6 +72,21 @@ The tabs follow the screening workflow:
 
 Both are under **Model → Advanced**.
 
+### Second AI reviewer (optional)
+
+Like dual human screening, a second model can screen every record independently. Switch it on under **1 · Model → Second AI reviewer** and choose what happens when the two disagree:
+
+| When the reviewers disagree | What happens | Use it when |
+|---|---|---|
+| **Include the record** | The record goes on to the next stage. | Missing a study is costly. This is the usual choice at title/abstract. |
+| **Ask an arbiter model** | A third model screens only the conflicting records, and its decision is final. | You want fewer extra records to read, at a small extra cost. |
+
+The results CSV gains the columns `Conflict`, `Reviewer_1_Decision`, `Reviewer_2_Decision` and `Reviewer_2_Rationale`, plus `Arbiter_Decision` and `Arbiter_Rationale` when an arbiter is used. The run summary shows the conflict rate and the cost of each reviewer. Pilots measure all of them, so the cost projection includes all of them too.
+
+What the [benchmark](https://jamesjiadazhan.github.io/ReviewCopilot_Benchmark/ai_reviewers_benchmark.html) found, at title/abstract across four published reviews:
+- **A different model as reviewer 2 raises recall.** With Claude Haiku 5.5 added (include on conflict), 119 of 123 finally included studies were kept, against 117 for GPT-6 Luna alone. Humans had to read 989 records instead of 752, at about three times the cost.
+- **An arbiter makes screening more precise, not more sensitive.** With two Luna runs and GPT-6.1 Terra as arbiter, recall stayed at 117 of 123. At full text, false positives fell from 15 to 13.
+
 > **Privacy:** API keys are never written to disk. Your browser remembers them only if you tick *Remember keys*.
 
 ## Importing and deduplicating references
