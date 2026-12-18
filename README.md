@@ -53,6 +53,7 @@ The tabs follow the screening workflow:
 
 | Tab | What you do |
 |---|---|
+| **Welcome** | What ReviewCopilot does, the validation results, and how to [cite it](#citation). |
 | **1 · Model** | Choose a provider and model, paste your API key, and click **Test connection**. Set the reasoning effort for each stage, optionally choose a different model for full text, a [second AI reviewer](#second-ai-reviewer-optional), or OpenAI **Flex** processing (half price). Prices are pre-filled and editable. |
 | **2 · Criteria** | Choose a [framework](#eligibility-frameworks) (PICOS, PICOTSS, PCC…) and write what to include and exclude for each element. |
 | **3 · Import & dedupe** | Add the search results from each database (any [format](#supported-file-formats)), remove duplicates, review the groups, then export or send the unique records to screening. |
@@ -288,7 +289,23 @@ The scripts from the paper, [`AI_title_abstract_screening.py`](AI_title_abstract
 
 ## Citation
 
-If you use ReviewCopilot, please cite the paper in *Systematic Reviews* (2025): https://doi.org/10.1186/s13643-025-02997-8
+If you use ReviewCopilot, please cite our validation study:
+
+> Zhan J, Suvada K, Xu M, Tian W, Cara KC, Wallace TC, Ali MK. Accelerating the pace and accuracy of systematic reviews using AI: a validation study. *Systematic Reviews*. 2025;15:24. [doi:10.1186/s13643-025-02997-8](https://doi.org/10.1186/s13643-025-02997-8)
+
+```bibtex
+@article{zhan2025reviewcopilot,
+  author  = {Zhan, Jiada and Suvada, Kara and Xu, Muwu and Tian, Wenya and Cara, Kelly C. and Wallace, Taylor C. and Ali, Mohammed K.},
+  title   = {Accelerating the pace and accuracy of systematic reviews using {AI}: a validation study},
+  journal = {Systematic Reviews},
+  year    = {2025},
+  volume  = {15},
+  pages   = {24},
+  doi     = {10.1186/s13643-025-02997-8}
+}
+```
+
+GitHub's **Cite this repository** button (from [`CITATION.cff`](CITATION.cff)) gives the same reference in APA or BibTeX. The app's **Welcome** tab also has copy and RIS-download buttons. In your methods, please also report the model, its settings and the AI's agreement with human reviewers.
 
 ## License
 

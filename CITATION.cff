@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: "If you use ReviewCopilot, please cite the validation study below."
+title: "ReviewCopilot"
+repository-code: "https://github.com/jamesjiadazhan/ReviewCopilot"
+license: MIT
+authors:
+  - family-names: Zhan
+    given-names: Jiada
+preferred-citation:
+  type: article
+  title: "Accelerating the pace and accuracy of systematic reviews using AI: a validation study"
+  authors:
+    - family-names: Zhan
+      given-names: Jiada
+    - family-names: Suvada
+      given-names: Kara
+    - family-names: Xu
+      given-names: Muwu
+    - family-names: Tian
+      given-names: Wenya
+    - family-names: Cara
+      given-names: Kelly C.
+    - family-names: Wallace
+      given-names: Taylor C.
+    - family-names: Ali
+      given-names: Mohammed K.
+  journal: "Systematic Reviews"
+  year: 2025
+  volume: 15
+  start: 24
+  doi: "10.1186/s13643-025-02997-8"
+  url: "https://doi.org/10.1186/s13643-025-02997-8"

@@ -211,3 +211,28 @@ label .muted, label .small { font-weight: 400; }
 label.check input[type="radio"], label.check input[type="checkbox"] { width: auto; flex: none; }
 #ftmPicker { max-width: 640px; display: grid; gap: 10px; }
 .example-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; margin: 4px 0 10px; border: 1px dashed var(--border); border-radius: 8px; }
+/* ---------------------------------------------------------------- welcome */
+.hero { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 28px; align-items: center; padding: 28px; }
+.hero h1 { font-size: clamp(24px, 3.2vw, 34px); line-height: 1.15; margin: 6px 0 10px; text-wrap: balance; }
+.hero .lede { font-size: 16px; color: var(--muted); margin: 0 0 16px; max-width: 62ch; }
+.eyebrow { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.hero-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hero-stats .stat .v { font-size: 18px; }
+.cite-card { border: 1px solid var(--accent); background: linear-gradient(0deg, var(--surface), var(--surface)), var(--accent-soft); box-shadow: inset 4px 0 0 var(--accent), var(--shadow); }
+.cite-head { display: flex; gap: 14px; align-items: flex-start; }
+.cite-head h2 { margin: 0 0 4px; }
+.cite-icon { font-size: 34px; line-height: 1; color: var(--accent); }
+blockquote.citation { margin: 12px 0; padding: 12px 14px; background: var(--surface-2); border-radius: 8px; font-size: 14px; line-height: 1.55; user-select: all; overflow-wrap: anywhere; }
+.home-h { margin: 26px 0 12px; }
+.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.step { text-align: left; display: grid; gap: 4px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); font: inherit; cursor: pointer; box-shadow: var(--shadow); transition: border-color .15s; }
+.step:hover, .step:focus-visible { border-color: var(--accent); }
+.step .n { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 13px; }
+.step span:last-child { color: var(--muted); font-size: 13.5px; }
+.home-notes { margin-top: 18px; }
+.home-notes h3 { margin-top: 0; }
+.home-foot { margin-top: 14px; }
+.app-foot { text-align: center; color: var(--muted); font-size: 13px; padding: 18px 16px 28px; }
+.cite-nudge { font-size: 12.5px; color: var(--muted); }
+@media (max-width: 760px) { .hero { grid-template-columns: 1fr; padding: 20px; } }
+@media (prefers-reduced-motion: reduce) { .step { transition: none; } }

@@ -19,7 +19,8 @@
 </header>
 
 <nav class="tabs" role="tablist">
-  <button class="tab active" data-tab="model">1 · Model</button>
+  <button class="tab active" data-tab="home">Welcome</button>
+  <button class="tab" data-tab="model">1 · Model</button>
   <button class="tab" data-tab="criteria">2 · Criteria</button>
   <button class="tab" data-tab="lib">3 · Import &amp; dedupe</button>
   <button class="tab" data-tab="ta">4 · Title/Abstract</button>
@@ -29,8 +30,65 @@
 </nav>
 
 <main>
+<!-- ================================================================ WELCOME -->
+<section class="panel active" id="tab-home">
+  <div class="hero card">
+    <div class="hero-text">
+      <div class="eyebrow">Open-source · runs on your computer · MIT License</div>
+      <h1>Screen systematic reviews faster, with AI as your second reviewer</h1>
+      <p class="lede">ReviewCopilot screens titles/abstracts and full-text PDFs against your eligibility criteria (PICOS, PICOTSS, PCC and 11 other frameworks, or your own). It gives a decision and a reason for every article, and you stay in charge of every inclusion.</p>
+      <div class="row">
+        <button class="primary" id="homeStart" type="button">Get started →</button>
+        <button class="secondary" id="homeExample" type="button">Try the example dataset</button>
+        <a class="secondary filebtn" href="https://jamesjiadazhan.github.io/ReviewCopilot_Benchmark/" target="_blank" rel="noopener">See the benchmark</a>
+      </div>
+    </div>
+    <div class="hero-stats">
+      <div class="stat"><div class="k">Validated on</div><div class="v">4 published reviews</div></div>
+      <div class="stat"><div class="k">Articles screened</div><div class="v">6,053 + 129 PDFs</div></div>
+      <div class="stat"><div class="k">Included studies kept (GPT-6 Luna)</div><div class="v">117 of 123</div></div>
+      <div class="stat"><div class="k">Cost for all 6,053 abstracts</div><div class="v">$0.88</div></div>
+    </div>
+  </div>
+
+  <div class="card cite-card" id="cite">
+    <div class="cite-head">
+      <span class="cite-icon" aria-hidden="true">❝</span>
+      <div>
+        <h2>Using ReviewCopilot in your research? Please cite our paper</h2>
+        <p class="muted small">Citing the validation study helps others judge AI screening and keeps this tool free and maintained. Please also report the model, its settings and the agreement with human reviewers in your methods.</p>
+      </div>
+    </div>
+    <blockquote class="citation" id="citeText">Zhan J, Suvada K, Xu M, Tian W, Cara KC, Wallace TC, Ali MK. Accelerating the pace and accuracy of systematic reviews using AI: a validation study. <i>Systematic Reviews</i>. 2025;15:24. doi:<a href="https://doi.org/10.1186/s13643-025-02997-8" target="_blank" rel="noopener">10.1186/s13643-025-02997-8</a></blockquote>
+    <div class="row">
+      <button class="secondary small-btn" id="copyCite" type="button">Copy citation</button>
+      <button class="secondary small-btn" id="copyBib" type="button">Copy BibTeX</button>
+      <a class="secondary small-btn filebtn" id="dlRis" download="ReviewCopilot_citation.ris" href="#">Download RIS</a>
+      <a class="small" href="https://doi.org/10.1186/s13643-025-02997-8" target="_blank" rel="noopener">Read the paper →</a>
+      <span class="small muted" id="copyResult"></span>
+    </div>
+  </div>
+
+  <h2 class="home-h">How it works</h2>
+  <div class="steps">
+    <button class="step" data-go="model" type="button"><span class="n">1</span><b>Choose a model</b><span>Anthropic, OpenAI, Google, DeepSeek, GLM, Kimi, or a local model. Optional second AI reviewer.</span></button>
+    <button class="step" data-go="criteria" type="button"><span class="n">2</span><b>Write your criteria</b><span>PICOS, PICOTSS, PCC, SPIDER… what to include and exclude for each element.</span></button>
+    <button class="step" data-go="lib" type="button"><span class="n">3</span><b>Import &amp; deduplicate</b><span>RIS, PubMed, EndNote, BibTeX or CSV from every database; duplicates removed.</span></button>
+    <button class="step" data-go="ta" type="button"><span class="n">4</span><b>Screen titles/abstracts</b><span>A decision, extracted PICOS elements and a reason for every record.</span></button>
+    <button class="step" data-go="ft" type="button"><span class="n">5</span><b>Screen full texts</b><span>Point to a folder of PDFs; reference lists are removed to save cost.</span></button>
+    <button class="step" data-go="cost" type="button"><span class="n">$</span><b>Estimate the cost first</b><span>A small pilot projects the cost of the whole review, with a 95% interval.</span></button>
+  </div>
+
+  <div class="grid three home-notes">
+    <div class="card"><h3>Human–AI partnership</h3><p class="small">Use the AI as a second reviewer, not a replacement. Check its agreement with your team on a labelled pilot, and review its exclusions when every study matters.</p></div>
+    <div class="card"><h3>Private by design</h3><p class="small">The app runs on your computer. Only article text goes to the AI provider you choose, or nowhere at all with a local model. API keys are never written to disk.</p></div>
+    <div class="card"><h3>Transparent results</h3><p class="small">Download a CSV with every decision and its rationale, or export to EndNote, Zotero, Rayyan or Covidence. Each run saves the exact model and settings used.</p></div>
+  </div>
+  <p class="muted small home-foot">ReviewCopilot is developed by the authors of the paper above. Source code: <a href="https://github.com/jamesjiadazhan/ReviewCopilot" target="_blank" rel="noopener">github.com/jamesjiadazhan/ReviewCopilot</a> · Benchmark: <a href="https://jamesjiadazhan.github.io/ReviewCopilot_Benchmark/" target="_blank" rel="noopener">ReviewCopilot_Benchmark</a></p>
+</section>
+
 <!-- ================================================================ MODEL -->
-<section class="panel active" id="tab-model">
+<section class="panel" id="tab-model">
   <div class="grid two">
     <div class="card">
       <h2>AI model</h2>
@@ -359,6 +417,7 @@
   <div id="runDetail"></div>
 </section>
 </main>
+<footer class="app-foot">ReviewCopilot · MIT License · If you use it in research, please <a href="#" id="footCite">cite Zhan et al., <i>Systematic Reviews</i> 2025</a>.</footer>
 
 <div id="toast" class="toast hidden"></div>
 <script src="/static/app.js"></script>

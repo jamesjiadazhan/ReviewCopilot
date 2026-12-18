@@ -60,6 +60,44 @@ function showTab(name) {
 }
 document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
+// ---------------------------------------------------------------- welcome / citation
+const CITATION = {
+  text: "Zhan J, Suvada K, Xu M, Tian W, Cara KC, Wallace TC, Ali MK. Accelerating the pace and accuracy of systematic reviews using AI: a validation study. Systematic Reviews. 2025;15:24. doi:10.1186/s13643-025-02997-8",
+  bibtex: `@article{zhan2025reviewcopilot,
+  author  = {Zhan, Jiada and Suvada, Kara and Xu, Muwu and Tian, Wenya and Cara, Kelly C. and Wallace, Taylor C. and Ali, Mohammed K.},
+  title   = {Accelerating the pace and accuracy of systematic reviews using {AI}: a validation study},
+  journal = {Systematic Reviews},
+  year    = {2025},
+  volume  = {15},
+  pages   = {24},
+  doi     = {10.1186/s13643-025-02997-8}
+}`,
+  ris: ["TY  - JOUR", "AU  - Zhan, Jiada", "AU  - Suvada, Kara", "AU  - Xu, Muwu", "AU  - Tian, Wenya", "AU  - Cara, Kelly C.",
+    "AU  - Wallace, Taylor C.", "AU  - Ali, Mohammed K.", "TI  - Accelerating the pace and accuracy of systematic reviews using AI: a validation study",
+    "JO  - Systematic Reviews", "PY  - 2025", "VL  - 15", "SP  - 24", "DO  - 10.1186/s13643-025-02997-8",
+    "UR  - https://doi.org/10.1186/s13643-025-02997-8", "ER  - ", ""].join("\r\n"),
+};
+async function copyText(text, label) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } finally { ta.remove(); }
+  }
+  $("copyResult").textContent = `${label} copied.`; setTimeout(() => { $("copyResult").textContent = ""; }, 2500);
+}
+function bindHome() {
+  $("copyCite").addEventListener("click", () => copyText(CITATION.text, "Citation"));
+  $("copyBib").addEventListener("click", () => copyText(CITATION.bibtex, "BibTeX"));
+  $("dlRis").href = URL.createObjectURL(new Blob([CITATION.ris], { type: "application/x-research-info-systems" }));
+  document.querySelectorAll(".step[data-go]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.go)));
+  $("homeStart").addEventListener("click", () => showTab("model"));
+  $("homeExample").addEventListener("click", () => { showTab("ta"); loadExampleData("ta", $("taExample")); });
+  $("footCite").addEventListener("click", (e) => { e.preventDefault(); showTab("home"); $("cite").scrollIntoView({ behavior: "smooth", block: "center" }); });
+}
+function citeNudge() {
+  return `<div class="cite-nudge">Publishing these results? Please cite ReviewCopilot: Zhan et al., <i>Systematic Reviews</i> 2025, <a href="https://doi.org/10.1186/s13643-025-02997-8" target="_blank" rel="noopener">doi:10.1186/s13643-025-02997-8</a>.</div>`;
+}
+
 // ---------------------------------------------------------------- model
 function modelsFor(provider) { return S.catalog.models.filter((m) => m.provider === provider); }
 function currentModelId() { return $("modelSelect").value === "__custom" ? $("customModel").value.trim() : $("modelSelect").value; }
@@ -607,7 +645,7 @@ function jobCard(j) {
       <b>Results CSV</b> <span class="muted">extracted ${esc(fwLabel())} elements, AI decision and rationale for each ${j.kind === "ta" ? "record" : "article"}:</span>
       <select data-x="decision"><option value="all">All ${j.kind === "ta" ? "records" : "articles"}</option><option value="Include">AI includes</option><option value="Exclude">AI excludes</option></select>
       <a class="primary small-btn filebtn" data-x="link" href="/api/jobs/${j.id}/results.csv">Download CSV</a>
-    </div>` : ""}
+    </div>${citeNudge()}` : ""}
     ${j.kind === "ta" && ["done", "cancelled"].includes(j.status) ? `<div class="export-row small" data-export="${j.id}">
       <span class="muted">Export records for your reference manager:</span>
       <select data-x="decision"><option value="Include">AI includes</option><option value="Exclude">AI excludes</option><option value="all">All records</option></select>
@@ -977,7 +1015,8 @@ async function init() {
   renderFrameworks();
   renderFormatsTable();
   updateWholeReview();
-  showTab(store.get("tab", "model"));
+  bindHome();
+  showTab(store.get("tab", "home"));
   refreshRuns();
 }
 init().catch((e) => toast("Could not start: " + e.message, true));
