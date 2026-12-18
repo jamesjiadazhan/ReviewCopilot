@@ -14,7 +14,8 @@ from collections import Counter
 from flask import Flask, abort, jsonify, request, send_from_directory
 from werkzeug.utils import secure_filename
 
-from reviewcopilot import costs, jobs, llm, screening
+from reviewcopilot import costs, jobs, llm, references, screening
+from reviewcopilot.references import dedupe
 from reviewcopilot.frameworks import public_frameworks
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -29,7 +30,8 @@ app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 ** 3  # 4 GB of PDFs is plenty
 app.config["MAX_FORM_PARTS"] = 200_000           # allow uploading thousands of PDFs at once
 app.json.sort_keys = False  # keep CSV column order in API responses
 
-UPLOADS = {}  # upload_id -> {"type": "csv"|"pdfs", ...}
+UPLOADS = {}    # upload_id -> {"type": "csv"|"pdfs", ...}
+LIBRARIES = {}  # library_id -> imported references for deduplication
 
 
 def err(msg, code=400):
@@ -67,7 +69,8 @@ def catalog():
 @app.get("/api/frameworks")
 def frameworks():
     return jsonify({"frameworks": public_frameworks(),
-                    "default_exclusion_keywords": screening.DEFAULT_EXCLUSION_KEYWORDS})
+                    "default_exclusion_keywords": screening.DEFAULT_EXCLUSION_KEYWORDS,
+                    "formats": references.public_formats()})
 
 
 @app.post("/api/test-connection")
@@ -89,19 +92,25 @@ def test_connection():
 
 @app.post("/api/upload/csv")
 def upload_csv():
+    """Records for title/abstract screening: CSV/TSV, RIS, PubMed, EndNote, BibTeX or JSON."""
     f = request.files.get("file")
     if not f:
         return err("No file uploaded.")
     raw = f.read()
-    columns, rows = screening.read_table(raw, f.filename or "")
+    fmt, columns, rows, refs = screening.read_records(raw, f.filename or "")
     uid = uuid.uuid4().hex[:10]
-    path = os.path.join(UPLOAD_DIR, uid + "_" + secure_filename(f.filename or "records.csv"))
+    path = os.path.join(UPLOAD_DIR, uid + "_" + secure_filename(f.filename or "records"))
     with open(path, "wb") as out:
         out.write(raw)
-    UPLOADS[uid] = {"type": "csv", "rows": rows, "columns": columns, "filename": f.filename}
-    return jsonify({"upload_id": uid, "filename": f.filename, "columns": columns,
-                    "n_rows": len(rows), "guess": screening.guess_columns(columns),
-                    "preview": rows[:3]})
+    return jsonify(_register_records(uid, f.filename, fmt, columns, rows, refs))
+
+
+def _register_records(uid, filename, fmt, columns, rows, refs, format_title=None):
+    UPLOADS[uid] = {"type": "csv", "rows": rows, "columns": columns, "filename": filename,
+                    "refs": refs, "format": fmt}
+    return {"upload_id": uid, "filename": filename, "columns": columns, "n_rows": len(rows),
+            "format": fmt, "format_title": format_title or references.FORMATS[fmt]["title"],
+            "guess": screening.guess_columns(columns), "preview": rows[:3]}
 
 
 @app.get("/api/upload/<uid>/values")
@@ -212,7 +221,7 @@ def _data_for(kind, settings):
         cols = settings.get("columns") or {}
         if not cols.get("title") or not cols.get("abstract"):
             raise ValueError("Choose the title and abstract columns.")
-        return {"rows": up["rows"], "cols": cols}
+        return {"rows": up["rows"], "cols": cols, "refs": up.get("refs")}
     if up["type"] != "pdfs":
         raise ValueError("Full-text screening needs PDF files.")
     return {"paths": up["paths"]}
@@ -269,6 +278,177 @@ def job_files(jid):
 def download(jid, name):
     folder = os.path.join(RESULTS_DIR, secure_filename(jid))
     return send_from_directory(folder, secure_filename(name), as_attachment=True)
+
+
+@app.get("/api/jobs/<jid>/export")
+def export_job(jid):
+    """Title/abstract results as a reference file with the AI decision in label/keywords/notes."""
+    fmt = request.args.get("format", "ris")
+    decision = request.args.get("decision", "all")
+    if fmt not in references.FORMATS or not references.FORMATS[fmt]["write"]:
+        return err(f"Cannot export to {fmt}.")
+    job = jobs.JOBS.get(jid)
+    folder = os.path.join(RESULTS_DIR, secure_filename(jid))
+    if job and job.kind != "ta":
+        return err("Reference export is available for title/abstract runs only.")
+    data, n = jobs.export_results(folder, fmt, decision,
+                                  rows=job.rows if job else None,
+                                  source_refs=getattr(job, "source_refs", None) if job else None)
+    name = f"reviewcopilot_{decision.lower()}{references.extension(fmt)}"
+    return _send_bytes(data, name, fmt)
+
+
+def _send_bytes(data, name, fmt):
+    from flask import Response
+    return Response(data, mimetype=references.MIME.get(fmt, "application/octet-stream"),
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# --------------------------------------------------------- reference library
+
+@app.get("/api/formats")
+def formats():
+    return jsonify({"formats": references.public_formats()})
+
+
+@app.post("/api/library/import")
+def library_import():
+    """Import one or more search-result files (any supported format) into a new or existing library."""
+    files = request.files.getlist("files")
+    if not files:
+        return err("Choose at least one file.")
+    lid = request.form.get("library_id") or uuid.uuid4().hex[:10]
+    lib = LIBRARIES.setdefault(lid, {"refs": [], "files": [], "pairs": None, "keep_separate": set()})
+    for f in files:
+        raw = f.read()
+        fmt = references.identify_format(f.filename or "", raw)
+        try:
+            refs = references.read(raw, fmt)
+        except Exception as e:  # noqa: BLE001
+            return err(f"Could not read {f.filename} as {references.FORMATS[fmt]['title']}: {e}")
+        for r in refs:
+            r["_source"] = f.filename
+        start = len(lib["refs"])
+        lib["refs"].extend(refs)
+        with_doi = sum(1 for r in refs if references.fields.get_doi(r))
+        with_abs = sum(1 for r in refs if r.get("abstract"))
+        lib["files"].append({"name": f.filename, "format": fmt, "format_title": references.FORMATS[fmt]["title"],
+                             "count": len(refs), "first_index": start,
+                             "with_doi": with_doi, "with_abstract": with_abs})
+    lib["pairs"] = None  # re-run dedupe after adding files
+    lib["keep_separate"] = set()
+    return jsonify({"library_id": lid, "files": lib["files"], "n_refs": len(lib["refs"])})
+
+
+@app.post("/api/library/<lid>/clear")
+def library_clear(lid):
+    LIBRARIES.pop(lid, None)
+    return jsonify({"ok": True})
+
+
+def _brief(i, r):
+    authors = r.get("authors") or []
+    return {"index": i, "title": r.get("title", ""), "authors": "; ".join(authors[:3]) + (" et al." if len(authors) > 3 else ""),
+            "year": r.get("year", ""), "journal": r.get("journal", ""), "doi": references.fields.get_doi(r) or "",
+            "source": r.get("_source", ""), "has_abstract": bool(r.get("abstract"))}
+
+
+def _dedupe_payload(lib):
+    res = dedupe.deduplicate(lib["refs"], pairs=lib["pairs"], keep_separate=lib["keep_separate"])
+    lib["result"] = res
+    groups = []
+    for g in res["groups"]:
+        groups.append({"keep": _brief(g["keep"], lib["refs"][g["keep"]]),
+                       "duplicates": [{**_brief(d["index"], lib["refs"][d["index"]]), "reason": d["reason"],
+                                       "matched_with": d["matched_with"],
+                                       "conflicts": {k: ("; ".join(v) if isinstance(v, list) else str(v))[:200]
+                                                     for k, v in d["conflicts"].items() if not k.startswith("_")}}
+                                      for d in g["duplicates"]]})
+    separated = [_brief(i, lib["refs"][i]) for i in sorted(lib["keep_separate"])]
+    return {"n_input": res["n_input"], "n_unique": res["n_unique"], "n_duplicates": res["n_duplicates"],
+            "by_reason": res["by_reason"], "groups": groups, "kept_separate": separated,
+            "settings": lib.get("settings", {})}
+
+
+@app.post("/api/library/<lid>/dedupe")
+def library_dedupe(lid):
+    lib = LIBRARIES.get(lid) or abort(404, "Library not found; import the files again.")
+    body = request.get_json(silent=True) or {}
+    settings = {k: body[k] for k in dedupe.DEFAULTS if k in body}
+    for k in ("jaro_winkler_min", "levenshtein_max"):
+        if k in settings:
+            settings[k] = float(settings[k]) if k == "jaro_winkler_min" else int(settings[k])
+    lib["settings"] = {**dedupe.DEFAULTS, **settings}
+    lib["pairs"] = dedupe.find_duplicates(lib["refs"], settings)
+    lib["keep_separate"] = set()
+    return jsonify(_dedupe_payload(lib))
+
+
+@app.post("/api/library/<lid>/review")
+def library_review(lid):
+    """Mark records as 'not a duplicate' (or undo) and recompute the groups."""
+    lib = LIBRARIES.get(lid) or abort(404, "Library not found")
+    if lib["pairs"] is None:
+        return err("Find duplicates first.")
+    body = request.get_json(force=True)
+    lib["keep_separate"] = {int(i) for i in body.get("keep_separate", [])}
+    return jsonify(_dedupe_payload(lib))
+
+
+def _library_unique(lib):
+    if lib.get("pairs") is None:
+        return [dict(r) for r in lib["refs"]]
+    res = dedupe.deduplicate(lib["refs"], pairs=lib["pairs"], keep_separate=lib["keep_separate"])
+    return res["unique"]
+
+
+def _strip_internal(refs):
+    return [{k: v for k, v in r.items() if not k.startswith("_")} for r in refs]
+
+
+@app.get("/api/library/<lid>/export")
+def library_export(lid):
+    lib = LIBRARIES.get(lid) or abort(404, "Library not found")
+    fmt = request.args.get("format", "ris")
+    which = request.args.get("which", "unique")
+    if which == "report":
+        import csv as _csv
+        import io as _io
+        res = dedupe.deduplicate(lib["refs"], pairs=lib["pairs"] or [], keep_separate=lib["keep_separate"])
+        buf = _io.StringIO()
+        w = _csv.writer(buf)
+        w.writerow(["group", "role", "reason", "matched_with_row", "row", "source_file", "title", "authors", "year",
+                    "journal", "doi", "conflicting_fields"])
+        for gi, g in enumerate(res["groups"], 1):
+            k = lib["refs"][g["keep"]]
+            w.writerow([gi, "kept", "", "", g["keep"] + 1, k.get("_source", ""), k.get("title", ""),
+                        "; ".join(k.get("authors") or []), k.get("year", ""), k.get("journal", ""),
+                        references.fields.get_doi(k) or "", ""])
+            for d in g["duplicates"]:
+                r = lib["refs"][d["index"]]
+                w.writerow([gi, "duplicate", d["reason"], d["matched_with"] + 1, d["index"] + 1, r.get("_source", ""),
+                            r.get("title", ""), "; ".join(r.get("authors") or []), r.get("year", ""),
+                            r.get("journal", ""), references.fields.get_doi(r) or "",
+                            "; ".join(sorted(k2 for k2 in d["conflicts"] if not k2.startswith("_")))])
+        return _send_bytes(("\ufeff" + buf.getvalue()).encode("utf-8"), "duplicates_report.csv", "csv")
+    if fmt not in references.FORMATS or not references.FORMATS[fmt]["write"]:
+        return err(f"Cannot export to {fmt}.")
+    refs = _library_unique(lib) if which == "unique" else [dict(r) for r in lib["refs"]]
+    return _send_bytes(references.write(_strip_internal(refs), fmt),
+                       f"library_{which}{references.extension(fmt)}", fmt)
+
+
+@app.post("/api/library/<lid>/to-screening")
+def library_to_screening(lid):
+    """Send the deduplicated library to title/abstract screening."""
+    lib = LIBRARIES.get(lid) or abort(404, "Library not found")
+    refs = _strip_internal(_library_unique(lib))
+    if not refs:
+        return err("The library is empty.")
+    columns, rows = references.refs_to_rows(refs)
+    uid = uuid.uuid4().hex[:10]
+    name = "Deduplicated library"
+    return jsonify(_register_records(uid, name, "json", columns, rows, refs, format_title="deduplicated"))
 
 
 # --------------------------------------------------------------- estimates

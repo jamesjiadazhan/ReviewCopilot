@@ -8,6 +8,7 @@
 [Why ReviewCopilot](#why-reviewcopilot) ·
 [Quick start](#quick-start) ·
 [Using the app](#using-the-app) ·
+[Import & deduplicate](#importing-and-deduplicating-references) ·
 [Estimating cost](#estimating-cost-with-a-pilot) ·
 [Models](#supported-models) ·
 [Frameworks](#eligibility-frameworks) ·
@@ -27,6 +28,7 @@
 | **Fast** | Screens 1,000+ abstracts in minutes. |
 | **Validated** | Tested on 4 published systematic reviews with 6,000+ articles. |
 | **Cost you can predict** | A small pilot estimates what the whole review will cost before you commit. |
+| **Fits your workflow** | Imports and exports RIS, PubMed, EndNote, BibTeX and CSV, and removes duplicates across databases. |
 | **Open** | Plain Python. Read it, change it, run it anywhere. |
 
 ## Quick start
@@ -51,12 +53,13 @@ The tabs follow the screening workflow:
 |---|---|
 | **1 · Model** | Choose a provider and model, paste your API key, and click **Test connection**. Prices are pre-filled and editable. |
 | **2 · Criteria** | Choose a [framework](#eligibility-frameworks) (PICOS, PICOTSS, PCC…) and write what to include and exclude for each element. |
-| **3 · Title/Abstract** | Upload a CSV of records and confirm the title/abstract columns. Optional: keywords that exclude a record by its title before any AI call (free), and a human-decision column for scoring the AI. |
-| **4 · Full text** | Click **Choose folder…** for your PDFs (subfolders included), or upload them. Reference lists are removed automatically to save cost. |
+| **3 · Import & dedupe** | Add the search results from each database (any [format](#supported-file-formats)), remove duplicates, review the groups, then export or send the unique records to screening. |
+| **4 · Title/Abstract** | Upload your records in any supported format, or use the deduplicated library from step 3. Confirm the title/abstract columns. Optional: keywords that exclude a record by its title before any AI call (free), and a human-decision column for scoring the AI. |
+| **5 · Full text** | Click **Choose folder…** for your PDFs (subfolders included), or upload them. Reference lists are removed automatically to save cost. |
 | **Cost estimator** | Run a pilot to estimate the cost of the full review ([details](#estimating-cost-with-a-pilot)). |
 | **Runs** | Follow progress, cancel, and download results. |
 
-**What you get:** a CSV with one row per article. It holds what the AI extracted for each framework element, the decision (`Include` / `Exclude`), and the rationale. Results are saved in `workspace/results/<run-id>/`.
+**What you get:** a CSV with one row per article. It holds what the AI extracted for each framework element, the decision (`Include` / `Exclude`), and the rationale. Results are saved in `workspace/results/<run-id>/`. Title/abstract results can also be exported as **RIS, EndNote, BibTeX, PubMed or CSV**, with the AI decision added as a label, a keyword and a note. You can then import them into EndNote, Zotero, Rayyan or Covidence.
 
 **Checking the AI against humans:** if your CSV has human decisions, the app reports sensitivity, specificity, PPV, NPV, F1, and the workload saved.
 
@@ -70,6 +73,43 @@ The tabs follow the screening workflow:
 Both are under **Model → Advanced**.
 
 > **Privacy:** API keys are never written to disk. Your browser remembers them only if you tick *Remember keys*.
+
+## Importing and deduplicating references
+
+Searching several databases (PubMed, Embase, Web of Science…) returns many copies of the same paper. In **3 · Import & dedupe**:
+
+1. **Add files.** Add the exports from each database, in any mix of formats. Each file's format is detected automatically. The app also reports how many records it holds, and how many of those have a DOI or an abstract.
+2. **Find duplicates.** Records are compared using the rules of the [Systematic Review Accelerator](https://github.com/IEBH/SRA2) (Bond University), applied in this order:
+   - records whose numeric year, pages, volume, issue or ISBN differ are **never** merged;
+   - records with the same DOI are duplicates;
+   - otherwise, records are duplicates if their titles are near-identical and their authors match.
+
+   The first record in each group is kept and filled in from its duplicates (for example, a missing abstract or DOI). Values that differ are listed for review.
+3. **Review.** Every group shows the reason it was matched. Tick a record to keep it as a separate study.
+4. **Export or screen.** Download the unique records in any format, a CSV report of every duplicate, or click **Screen the unique records**.
+
+Before matching, import cleans author lists, dates and page ranges (e.g. `123-30` → `123-130`), so the same paper exported by different databases still matches.
+
+Two changes from SRA, both on by default:
+- **Shared DOIs.** Conference supplements often give every abstract the same DOI, so a shared DOI is not treated as a duplicate when the titles are clearly different.
+- **Bug fixes** to the original's author comparison.
+
+A stricter author check is optional. On SRA's 3,082-record test library, deduplication takes about 0.1 s.
+
+### Supported file formats
+
+| Format | Extensions | Import | Export | Typical source |
+|---|---|:-:|:-:|---|
+| RIS | `.ris` `.txt` | ✓ | ✓ | Embase, Scopus, Web of Science, Ovid, CINAHL, Zotero, Mendeley, Rayyan, Covidence |
+| MEDLINE / PubMed | `.nbib` | ✓ | ✓ | PubMed *Save → PubMed format* |
+| EndNote XML | `.xml` | ✓ | ✓ | EndNote *File → Export → XML* |
+| EndNote library | `.enl` | ✓ | ✓ | Native EndNote library |
+| EndNote compressed library | `.enlx` | ✓ | – | EndNote *Compressed Library* |
+| BibTeX | `.bib` | ✓ | ✓ | Google Scholar, LaTeX, JabRef |
+| CSV / TSV | `.csv` `.tsv` | ✓ | ✓ | Spreadsheets, Rayyan / Covidence exports |
+| JSON | `.json` | ✓ | ✓ | Reflib / ReviewCopilot |
+
+The formats follow [Reflib](https://github.com/IEBH/Reflib), SRA's citation library, so a file exported here opens like one exported from SRA. The adapted code is credited in [`reviewcopilot/references/NOTICE.md`](reviewcopilot/references/NOTICE.md).
 
 ## Estimating cost with a pilot
 
@@ -146,11 +186,15 @@ Each element becomes a column in the results.
 Everything the app does is also available as commands that print JSON, so scripts and AI coding agents (Claude Code, Codex, Cursor…) can run reviews:
 
 ```bash
+./reviewcopilot.sh dedupe --input pubmed.nbib embase.ris wos.txt \
+    --output unique.ris --report duplicates.csv                        # merge databases, remove duplicates
+./reviewcopilot.sh convert --input unique.ris --output unique.xml      # any format to any format
 ./reviewcopilot.sh models --provider openai                            # models and prices
 ./reviewcopilot.sh init-criteria --framework PICOTSS -o criteria.json  # criteria template
 ./reviewcopilot.sh screen --stage ta --input records.csv --criteria criteria.json \
     --provider openai --model gpt-6-luna --effort none --temperature 0 \
     --pilot 30 --target-n 12000 --max-cost 1                           # paid pilot, capped at $1
+./reviewcopilot.sh export --run workspace/results/<run-id> --output includes.ris  # AI includes for EndNote/Zotero
 ```
 
 On Windows, use `reviewcopilot.bat`. [AGENTS.md](AGENTS.md) lists every command, the output format, the exit codes, and the HTTP API.
@@ -217,7 +261,7 @@ The scripts from the paper, [`AI_title_abstract_screening.py`](AI_title_abstract
    )
    ```
 
-**With your own data:** edit the `PICOS1` criteria in the script and the exclusion keywords, which exclude matching titles without any AI call. To prepare a deduplicated CSV, import your search results into Zotero, export an RIS file, and deduplicate it with [SR-Accelerator](https://sr-accelerator.com/).
+**With your own data:** edit the `PICOS1` criteria in the script and the exclusion keywords, which exclude matching titles without any AI call. To prepare a deduplicated CSV, run `./reviewcopilot.sh dedupe --input <your exports> --output records.csv`, or use the app's **Import & dedupe** tab.
 
 </details>
 

@@ -118,6 +118,7 @@ def _guard(job, target, data):
 def _run_ta(job, data):
     s = job.settings
     rows, cols = data["rows"], data["cols"]
+    refs = data.get("refs")  # full references when the upload was RIS/EndNote/PubMed/BibTeX/JSON
     elements = resolve_elements(s["framework"], s.get("custom_elements"))
     job.elements = elements
 
@@ -126,9 +127,16 @@ def _run_ta(job, data):
         rng = random.Random(int(s.get("seed", 2023)))
         idx = sorted(rng.sample(range(len(rows)), n))
         rows = [rows[i] for i in idx]
+        if refs:
+            refs = [refs[i] for i in idx]
         job.add_log(f"Pilot: random sample of {n} of {len(data['rows'])} records (seed {s.get('seed', 2023)}).")
 
     to_screen, pre_excluded = screening.build_ta_records(rows, cols, s)
+    # Keep each record's full reference so results can be exported as RIS / EndNote / etc.
+    job.source_refs = {}
+    for rec in to_screen + pre_excluded:
+        ref = refs[rec["row"]] if refs else screening.row_to_reference(rows[rec["row"]], cols)
+        job.source_refs[rec["id"]] = ref
     job.total = len(rows)
     job.ai_total = len(to_screen)
     job.add_log(f"{len(pre_excluded)} record(s) excluded before AI (title keywords / abstract length); "
@@ -350,6 +358,9 @@ def _finalize(job):
     _write_csv(os.path.join(job.out_dir, f"{prefix}{stage}_errors.csv"),
                [{k: (", ".join(v) if isinstance(v, list) else v) for k, v in e.items()} for e in job.errors])
     _write_csv(os.path.join(job.out_dir, f"{prefix}{stage}_usage_per_record.csv"), job.units)
+    if getattr(job, "source_refs", None):
+        with open(os.path.join(job.out_dir, "source_references.json"), "w", encoding="utf-8") as f:
+            json.dump(job.source_refs, f, ensure_ascii=False)
     safe_settings = {k: v for k, v in s.items() if k not in ("api_key",)}
     with open(os.path.join(job.out_dir, "run_config.json"), "w", encoding="utf-8") as f:
         json.dump({"job_id": job.id, "kind": job.kind, "pilot": job.pilot,
@@ -357,3 +368,41 @@ def _finalize(job):
                    "model": job.cfg.public(), "settings": safe_settings, "summary": job.summary},
                   f, indent=2, default=str)
     job.add_log(f"Saved results to {job.out_dir}")
+
+
+# ------------------------------------------------------------- export
+
+def export_results(out_dir, fmt, decision="all", rows=None, source_refs=None):
+    """Screening results as a reference file (RIS, EndNote XML, BibTeX, MEDLINE, ...).
+
+    Each reference keeps its original fields and gains the AI decision:
+    label = "ReviewCopilot: Include", a keyword "ReviewCopilot: Include", and the
+    rationale in research notes (EndNote) / notes (RIS, BibTeX, MEDLINE)."""
+    from . import references
+    if rows is None:
+        path = next((os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.endswith("title_abstract_results.csv")), None)
+        if not path:
+            raise ValueError("Reference export is available for title/abstract runs only.")
+        with open(path, encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+    if source_refs is None:
+        p = os.path.join(out_dir, "source_references.json")
+        source_refs = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else {}
+    out = []
+    for row in rows:
+        d = row.get("AI_Decision", "")
+        if decision not in ("all", "", None) and d != decision:
+            continue
+        ref = dict(source_refs.get(str(row.get("id")), {}) or {})
+        ref.setdefault("title", row.get("title", ""))
+        if row.get("abstract") and not ref.get("abstract"):
+            ref["abstract"] = row["abstract"]
+        tag = f"ReviewCopilot: {d}"
+        ref["label"] = tag
+        ref["keywords"] = list(ref.get("keywords") or []) + [tag]
+        note = f"{tag}. {row.get('AI_Rationale', '')}".strip()
+        ref["researchNotes"] = note
+        if fmt != "endnoteXml" and fmt != "endnoteEnl":
+            ref["notes"] = (ref.get("notes", "") + "\r" + note).strip() if ref.get("notes") else note
+        out.append(references.fields.clean(ref))
+    return references.write(out, fmt), len(out)

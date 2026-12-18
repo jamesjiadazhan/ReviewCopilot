@@ -21,8 +21,9 @@
 <nav class="tabs" role="tablist">
   <button class="tab active" data-tab="model">1 · Model</button>
   <button class="tab" data-tab="criteria">2 · Criteria</button>
-  <button class="tab" data-tab="ta">3 · Title/Abstract</button>
-  <button class="tab" data-tab="ft">4 · Full text</button>
+  <button class="tab" data-tab="lib">3 · Import &amp; dedupe</button>
+  <button class="tab" data-tab="ta">4 · Title/Abstract</button>
+  <button class="tab" data-tab="ft">5 · Full text</button>
   <button class="tab" data-tab="cost">Cost estimator</button>
   <button class="tab" data-tab="runs">Runs <span id="runsBadge" class="badge hidden">0</span></button>
 </nav>
@@ -125,13 +126,48 @@
   </div>
 </section>
 
+<!-- ============================================================= LIBRARY -->
+<section class="panel" id="tab-lib">
+  <div class="grid two">
+    <div class="card">
+      <h2>Import search results</h2>
+      <p class="muted small">Add the exports from each database you searched. Files can be in different formats, and you can add more at any time.</p>
+      <label class="secondary filebtn" for="libFiles">Add files…</label>
+      <input type="file" id="libFiles" multiple class="visually-hidden" accept=".ris,.txt,.cgi,.nbib,.medline,.xml,.enl,.enlx,.bib,.bibtex,.csv,.tsv,.tab,.json">
+      <div class="table-wrap hidden" id="libFilesWrap"><table id="libFilesTable"></table></div>
+      <div class="row"><span id="libTotal" class="small"></span><button class="secondary small-btn hidden" id="libClear" type="button">Clear library</button></div>
+      <details>
+        <summary>Supported formats</summary>
+        <div class="table-wrap"><table class="tight" id="formatsTable"></table></div>
+      </details>
+    </div>
+    <div class="card">
+      <h2>Find duplicates</h2>
+      <p class="muted small">Uses the Systematic Review Accelerator's rules. Records with different numeric year, pages, volume, issue or ISBN are never merged. A shared DOI is a duplicate; otherwise near-identical titles with matching authors are. The first record in each group is kept and filled in from its duplicates.</p>
+      <label class="check"><input type="checkbox" id="ddDoi" checked> Match on DOI</label>
+      <label class="check"><input type="checkbox" id="ddDoiCheck" checked> Ignore shared DOIs when titles and authors clearly differ (conference supplements)</label>
+      <label class="check"><input type="checkbox" id="ddIsbn" checked> Match on ISBN/ISSN (turn off for collected works)</label>
+      <label class="check"><input type="checkbox" id="ddStrict"> Stricter: first authors' surnames must match</label>
+      <details>
+        <summary>Title similarity thresholds</summary>
+        <div class="grid two">
+          <label>Jaro-Winkler at least <input id="ddJw" type="number" min="0.5" max="1" step="0.01" value="0.9"></label>
+          <label>Edits at most (Levenshtein) <input id="ddLev" type="number" min="0" max="40" step="1" value="10"></label>
+        </div>
+      </details>
+      <button class="primary" id="ddRun" type="button" disabled>Find duplicates</button>
+    </div>
+  </div>
+  <div id="ddResults"></div>
+</section>
+
 <!-- =========================================================== TITLE/ABS -->
 <section class="panel" id="tab-ta">
   <div class="grid two">
     <div class="card">
       <h2>Records file</h2>
-      <p class="muted small">CSV or TSV with one record per row (deduplicated export from Zotero, EndNote, Rayyan, Covidence, or <a href="https://sr-accelerator.com/" target="_blank" rel="noopener">SR-Accelerator</a>).</p>
-      <input type="file" id="csvFile" accept=".csv,.tsv,.txt">
+      <p class="muted small">RIS, PubMed (.nbib), EndNote (.xml, .enl, .enlx), BibTeX, CSV/TSV or JSON. To combine several databases and remove duplicates first, use <b>3 · Import &amp; dedupe</b>.</p>
+      <input type="file" id="csvFile" accept=".csv,.tsv,.tab,.txt,.ris,.cgi,.nbib,.medline,.xml,.enl,.enlx,.bib,.bibtex,.json">
       <div id="csvInfo" class="small"></div>
       <div id="colMap" class="hidden">
         <div class="grid three">

@@ -56,6 +56,43 @@ def read_table(raw: bytes, filename: str = ""):
     return columns, rows
 
 
+def read_records(raw: bytes, filename: str = ""):
+    """Read any supported reference file. Returns (format_id, columns, rows, refs).
+
+    CSV/TSV keep their own columns (refs is None). RIS, PubMed, EndNote, BibTeX and
+    JSON files become one row per reference with standard columns (title, abstract,
+    authors, year, journal, doi, ...); `refs` keeps the full references for export."""
+    from . import references
+    fmt = references.identify_format(filename, raw)
+    if fmt in ("csv", "tsv"):
+        columns, rows = read_table(raw, filename if fmt == "csv" else filename + ".tsv")
+        return fmt, columns, rows, None
+    refs = references.read(raw, fmt)
+    if not refs:
+        raise ValueError(f"No references found in this {references.FORMATS[fmt]['title']} file.")
+    columns, rows = references.refs_to_rows(refs)
+    return fmt, columns, rows, refs
+
+
+def row_to_reference(row, cols):
+    """Best-effort reference from a CSV row, for exporting screening results."""
+    from . import references
+    ref = references.read_table_refs(_rows_to_csv([row]))[0] if row else {}
+    if cols.get("title") and row.get(cols["title"]):
+        ref["title"] = row[cols["title"]]
+    if cols.get("abstract") and row.get(cols["abstract"]):
+        ref["abstract"] = row[cols["abstract"]]
+    return references.fields.clean(ref)
+
+
+def _rows_to_csv(rows):
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue()
+
+
 def guess_columns(columns):
     low = {c.lower(): c for c in columns}
 
@@ -70,10 +107,10 @@ def guess_columns(columns):
         return ""
 
     return {
-        "id": pick("id", "key", "record_id", "recordid", "pmid", "pubmed_id", "covidence #"),
+        "id": pick("id", "key", "recnumber", "record_id", "recordid", "pmid", "pubmed_id", "accessionnum", "covidence #"),
         "title": pick("title", "ti", "article title"),
         "abstract": pick("abstract", "ab", "abstract note"),
-        "human": pick("human_decision", "decision", "label", "screening_decision"),
+        "human": pick("human_decision", "decision", "screening_decision"),
     }
 
 

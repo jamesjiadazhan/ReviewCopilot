@@ -18,8 +18,8 @@ The zip also contains:
 1. Unzip `Juice.zip`.
 2. In **1 · Model**, choose a model.
 3. In **2 · Criteria**, choose PICOS and paste the criteria from `examples/criteria/juice_ta.json` (title/abstract) or `juice_ft.json` (full text).
-4. In **3 · Title/Abstract**, upload `Juice_human_final.csv`. Under "Compare with human decisions", choose `Human_Decision` and tick `Full_text_include` and `Full_text_exclude`.
-5. In **4 · Full text**, choose the `full_text_screening/All` folder.
+4. In **4 · Title/Abstract**, upload `Juice_human_final.csv`. Under "Compare with human decisions", choose `Human_Decision` and tick `Full_text_include` and `Full_text_exclude`.
+5. In **5 · Full text**, choose the `full_text_screening/All` folder.
 6. Run a pilot from **Cost estimator** first.
 
 ## Re-run and score it from the command line

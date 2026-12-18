@@ -188,3 +188,18 @@ tr.current td { background: var(--accent-soft); }
 .filebtn:hover { border-color: var(--accent); }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 label .muted, label .small { font-weight: 400; }
+
+.dd-group { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+.dd-group + .dd-group { margin-top: 10px; }
+.dd-rec { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; padding: 9px 12px; align-items: start; }
+.dd-rec + .dd-rec { border-top: 1px dashed var(--border); }
+.dd-rec.keep { background: var(--surface-2); }
+.dd-rec .t { font-weight: 600; }
+.dd-rec .m { color: var(--muted); font-size: 12.5px; }
+.dd-rec.separated { opacity: .55; }
+.pill { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; white-space: nowrap; }
+.pill.keep { background: var(--good-soft); color: var(--good); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.dd-list { max-height: 640px; overflow: auto; }
+.export-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.export-row select { width: auto; margin: 0; }

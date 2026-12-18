@@ -3,3 +3,5 @@ anthropic>=2.0
 openai>=1.40
 pypdf>=4.0
 fonttools>=4.0
+rapidfuzz>=3.0
+numpy>=1.24

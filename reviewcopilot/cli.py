@@ -13,7 +13,8 @@ import os
 import sys
 import time
 
-from . import costs, jobs, llm, screening
+from . import costs, jobs, llm, references, screening
+from .references import dedupe as dedupe_mod
 from .frameworks import FRAMEWORKS, public_frameworks, resolve_elements
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -67,7 +68,7 @@ def add_criteria_args(p):
 def add_data_args(p):
     g = p.add_argument_group("data")
     g.add_argument("--stage", required=True, choices=["ta", "ft"], help="ta = title/abstract, ft = full text")
-    g.add_argument("--input", help="[ta] CSV/TSV of records")
+    g.add_argument("--input", help="[ta] records: RIS, PubMed .nbib, EndNote .xml/.enl/.enlx, BibTeX, CSV/TSV or JSON")
     g.add_argument("--id-col"); g.add_argument("--title-col"); g.add_argument("--abstract-col")
     g.add_argument("--human-col", help="[ta] column with human decisions, to compute agreement")
     g.add_argument("--human-include", action="append", default=[],
@@ -140,7 +141,7 @@ def build_data(a, settings):
         if not a.input:
             raise UsageError("--input CSV is required for --stage ta")
         with open(a.input, "rb") as f:
-            columns, rows = screening.read_table(f.read(), a.input)
+            _fmt, columns, rows, refs = screening.read_records(f.read(), a.input)
         g = screening.guess_columns(columns)
         cols = {"id": a.id_col if a.id_col is not None else g["id"],
                 "title": a.title_col or g["title"], "abstract": a.abstract_col or g["abstract"],
@@ -159,7 +160,7 @@ def build_data(a, settings):
                          "max_abstract_words": a.max_words, "batch_size": a.batch_size,
                          "workers": a.workers or 4,
                          "human_include_values": a.human_include or None})
-        return {"rows": rows, "cols": cols}
+        return {"rows": rows, "cols": cols, "refs": refs}
     if not a.pdf_dir or not os.path.isdir(os.path.expanduser(a.pdf_dir)):
         raise UsageError("--pdf-dir must be an existing folder for --stage ft")
     problems = []
@@ -207,14 +208,14 @@ def cmd_init_criteria(a):
 
 def cmd_inspect(a):
     with open(a.input, "rb") as f:
-        columns, rows = screening.read_table(f.read(), a.input)
+        fmt, columns, rows, _refs = screening.read_records(f.read(), a.input)
     g = screening.guess_columns(columns)
     from collections import Counter
     human = None
     if a.human_col or g["human"]:
         col = a.human_col or g["human"]
         human = {"column": col, "values": Counter(str(r.get(col, "")).strip() for r in rows).most_common(30)}
-    emit({"file": os.path.abspath(a.input), "n_rows": len(rows), "columns": columns, "guess": g,
+    emit({"file": os.path.abspath(a.input), "format": fmt, "n_rows": len(rows), "columns": columns, "guess": g,
           "human_decisions": human, "first_row": {k: (v[:200] if isinstance(v, str) else v) for k, v in (rows[0] if rows else {}).items()}})
 
 
@@ -303,6 +304,80 @@ def cmd_project(a):
     emit({"from_run": os.path.abspath(path), "model": m, "projection": proj})
 
 
+def _read_inputs(paths, fmt=None):
+    refs, files = [], []
+    for p in paths:
+        with open(p, "rb") as f:
+            data = f.read()
+        f_fmt = fmt or references.identify_format(p, data)
+        got = references.read(data, f_fmt)
+        for r in got:
+            r["_source"] = os.path.basename(p)
+        files.append({"file": os.path.abspath(p), "format": f_fmt, "records": len(got)})
+        refs.extend(got)
+    return refs, files
+
+
+def _write_output(refs, path, fmt=None):
+    fmt = fmt or references.identify_format(path)
+    if not references.FORMATS.get(fmt, {}).get("write"):
+        raise UsageError(f"Cannot write {fmt}. Writable formats: " +
+                         ", ".join(k for k, v in references.FORMATS.items() if v["write"]))
+    clean = [{k: v for k, v in r.items() if not k.startswith("_")} for r in refs]
+    with open(path, "wb") as f:
+        f.write(references.write(clean, fmt))
+    return fmt
+
+
+def cmd_formats(a):
+    emit({"formats": references.public_formats()})
+
+
+def cmd_convert(a):
+    refs, files = _read_inputs(a.input, a.input_format)
+    fmt = _write_output(refs, a.output, a.format)
+    emit({"status": "done", "inputs": files, "output": os.path.abspath(a.output), "format": fmt, "records": len(refs)})
+
+
+def cmd_dedupe(a):
+    refs, files = _read_inputs(a.input, a.input_format)
+    settings = {"match_doi": not a.no_doi, "match_isbn": not a.no_isbn, "strict_authors": a.strict_authors,
+                "doi_sanity_check": not a.no_doi_check, "jaro_winkler_min": a.jaro_winkler,
+                "levenshtein_max": a.levenshtein}
+    res = dedupe_mod.deduplicate(refs, settings)
+    out = {"status": "done", "inputs": files, "n_input": res["n_input"], "n_unique": res["n_unique"],
+           "n_duplicates": res["n_duplicates"], "by_reason": res["by_reason"], "settings": settings}
+    if a.output:
+        out["output"] = os.path.abspath(a.output)
+        out["format"] = _write_output(res["unique"], a.output, a.format)
+    if a.report:
+        import csv as _csv
+        with open(a.report, "w", newline="", encoding="utf-8-sig") as f:
+            w = _csv.writer(f)
+            w.writerow(["group", "role", "reason", "row", "matched_with_row", "source_file", "title", "authors",
+                        "year", "journal", "doi", "conflicting_fields"])
+            for gi, g in enumerate(res["groups"], 1):
+                for role, idx, reason, partner, conf in [("kept", g["keep"], "", "", {})] + \
+                        [("duplicate", d["index"], d["reason"], d["matched_with"] + 1, d["conflicts"]) for d in g["duplicates"]]:
+                    r = refs[idx]
+                    w.writerow([gi, role, reason, idx + 1, partner, r.get("_source", ""), r.get("title", ""),
+                                "; ".join(r.get("authors") or []), r.get("year", ""), r.get("journal", ""),
+                                references.fields.get_doi(r) or "", "; ".join(sorted(conf))])
+        out["report"] = os.path.abspath(a.report)
+    emit(out)
+
+
+def cmd_export(a):
+    """Write a finished title/abstract run's records as a reference file with the AI decision."""
+    run = a.run if os.path.isdir(a.run) else os.path.dirname(a.run)
+    fmt = a.format or references.identify_format(a.output)
+    data, n = jobs.export_results(run, fmt, a.decision)
+    with open(a.output, "wb") as f:
+        f.write(data)
+    emit({"status": "done", "run": os.path.abspath(run), "output": os.path.abspath(a.output), "format": fmt,
+          "decision": a.decision, "records": n})
+
+
 def cmd_serve(a):
     sys.argv = ["app.py", "--host", a.host, "--port", str(a.port)] + (["--no-browser"] if a.no_browser else [])
     sys.path.insert(0, ROOT)
@@ -357,6 +432,37 @@ def make_parser():
     s.add_argument("--run", required=True, help="Results folder of a pilot run (or its run_config.json)")
     s.add_argument("--target-n", type=int, required=True)
     s.add_argument("--all-models", action="store_true"); s.set_defaults(fn=cmd_project)
+
+    s = sub.add_parser("formats", help="List supported reference file formats")
+    s.set_defaults(fn=cmd_formats)
+
+    s = sub.add_parser("convert", help="Convert reference files between formats (RIS, PubMed, EndNote, BibTeX, CSV, JSON)")
+    s.add_argument("--input", nargs="+", required=True, help="One or more input files (merged)")
+    s.add_argument("--output", required=True, help="Output file; format from its extension unless --format")
+    s.add_argument("--format", help="Output format id (see `formats`)")
+    s.add_argument("--input-format", help="Force the input format instead of detecting it")
+    s.set_defaults(fn=cmd_convert)
+
+    s = sub.add_parser("dedupe", help="Merge search results and remove duplicates (Systematic Review Accelerator rules)")
+    s.add_argument("--input", nargs="+", required=True, help="One or more files from different databases")
+    s.add_argument("--output", help="Write the unique records here (format from extension unless --format)")
+    s.add_argument("--format", help="Output format id (see `formats`)")
+    s.add_argument("--input-format", help="Force the input format instead of detecting it")
+    s.add_argument("--report", help="CSV listing every duplicate group, reason and conflicting fields")
+    s.add_argument("--no-doi", action="store_true", help="Do not match on DOI")
+    s.add_argument("--no-doi-check", action="store_true", help="Treat every shared DOI as a duplicate (original SRA)")
+    s.add_argument("--no-isbn", action="store_true", help="Do not match on ISBN/ISSN")
+    s.add_argument("--strict-authors", action="store_true", help="Also require the first authors' surnames to match")
+    s.add_argument("--jaro-winkler", type=float, default=0.9, help="Title similarity threshold (default 0.9)")
+    s.add_argument("--levenshtein", type=int, default=10, help="Max title edits (default 10)")
+    s.set_defaults(fn=cmd_dedupe)
+
+    s = sub.add_parser("export", help="Export a title/abstract run's records (with AI decisions) as RIS, EndNote, BibTeX…")
+    s.add_argument("--run", required=True, help="Run folder (from `screen`) or its run_config.json")
+    s.add_argument("--output", required=True)
+    s.add_argument("--format", help="Output format id (default: from the output extension)")
+    s.add_argument("--decision", default="Include", choices=["Include", "Exclude", "all"])
+    s.set_defaults(fn=cmd_export)
 
     s = sub.add_parser("serve", help="Start the web app")
     s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=5050)

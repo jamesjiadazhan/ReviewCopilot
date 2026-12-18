@@ -224,20 +224,23 @@ $("csvFile").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
   const fd = new FormData(); fd.append("file", f);
   $("csvInfo").textContent = "Reading…";
-  try {
-    const r = await api("/api/upload/csv", { form: fd });
-    S.csv = r;
-    $("csvInfo").innerHTML = `<b>${esc(r.filename)}</b>: ${num(r.n_rows)} records, ${r.columns.length} columns.`;
-    fillSelect($("colId"), r.columns, r.guess.id, true);
-    fillSelect($("colTitle"), r.columns, r.guess.title);
-    fillSelect($("colAbstract"), r.columns, r.guess.abstract);
-    fillSelect($("colHuman"), r.columns, r.guess.human, true);
-    $("colMap").classList.remove("hidden");
-    $("taTargetN").placeholder = r.n_rows;
-    loadHumanValues();
-    updateWholeReview();
-  } catch (err) { $("csvInfo").textContent = ""; toast(err.message, true); }
+  try { setCsvUpload(await api("/api/upload/csv", { form: fd })); }
+  catch (err) { $("csvInfo").textContent = ""; toast(err.message, true); }
+  e.target.value = "";
 });
+function setCsvUpload(r) {
+  S.csv = r;
+  $("csvInfo").innerHTML = `<b>${esc(r.filename)}</b>: ${num(r.n_rows)} records` +
+    (r.format && r.format !== "csv" ? ` <span class="pill">${esc(r.format_title)}</span>` : `, ${r.columns.length} columns`) + ".";
+  fillSelect($("colId"), r.columns, r.guess.id, true);
+  fillSelect($("colTitle"), r.columns, r.guess.title);
+  fillSelect($("colAbstract"), r.columns, r.guess.abstract);
+  fillSelect($("colHuman"), r.columns, r.guess.human, true);
+  $("colMap").classList.remove("hidden");
+  $("taTargetN").placeholder = r.n_rows;
+  loadHumanValues();
+  updateWholeReview();
+}
 async function loadHumanValues() {
   const col = $("colHuman").value;
   if (!col || !S.csv) { $("humanValues").innerHTML = ""; return; }
@@ -388,8 +391,16 @@ function jobCard(j) {
       ${["running", "queued"].includes(j.status) ? `<button class="danger small-btn" data-act="cancel">Cancel</button>` : ""}
       ${["done", "error", "cancelled"].includes(j.status) ? `<span class="small muted">Downloads:</span> <span class="dl small" data-id="${j.id}">loading…</span>` : ""}
     </div>
+    ${j.kind === "ta" && ["done", "cancelled"].includes(j.status) ? `<div class="export-row small" data-export="${j.id}">
+      <span class="muted">Export records for your reference manager:</span>
+      <select data-x="decision"><option value="Include">AI includes</option><option value="Exclude">AI excludes</option><option value="all">All records</option></select>
+      <select data-x="format">${writableFormats().map((f) => `<option value="${f.id}">${esc(f.title)}</option>`).join("")}</select>
+      <a class="secondary small-btn filebtn" data-x="link" href="#">Download</a>
+      <span class="muted">The AI decision is added as a label, a keyword and a note.</span>
+    </div>` : ""}
   </div>`;
 }
+function writableFormats() { return (S.formats || []).filter((f) => f.write && f.id !== "endnoteEnlX"); }
 function stat(k, v) { return `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`; }
 function agreementBlock(a) {
   return `<div class="callout info"><b>Agreement with human decisions</b> (n = ${a.n}; AI “Include” = positive)
@@ -400,6 +411,13 @@ function agreementBlock(a) {
 }
 function bindJobCard(mount, j) {
   if (!mount) return;
+  mount.querySelectorAll(`[data-export="${j.id}"]`).forEach((row) => {
+    const upd = () => {
+      const fmt = row.querySelector('[data-x="format"]').value, dec = row.querySelector('[data-x="decision"]').value;
+      row.querySelector('[data-x="link"]').href = `/api/jobs/${j.id}/export?format=${fmt}&decision=${dec}`;
+    };
+    row.querySelectorAll("select").forEach((sel) => sel.addEventListener("change", upd)); upd();
+  });
   const c = mount.querySelector(`[data-act="cancel"]`);
   if (c) c.onclick = () => api(`/api/jobs/${j.id}/cancel`, { method: "POST" }).then(() => toast("Cancelling…"));
   mount.querySelectorAll(`.dl[data-id="${j.id}"]`).forEach(async (el) => {
@@ -545,6 +563,96 @@ function updateWholeReview(fromPilots = false) {
 }
 ["wrN", "wrTaPer", "wrFtN", "wrFtPer", "wrMargin", "wrRuns"].forEach((id) => $(id).addEventListener("input", () => updateWholeReview(false)));
 
+// --------------------------------------------------- import & deduplicate
+S.lib = null; S.dd = null; S.ddSeparate = new Set();
+const REASONS = { doi: "same DOI", "title+authors": "same title & authors", "isbn+title": "same ISBN & title", linked: "linked via another duplicate" };
+function renderFormatsTable() {
+  $("formatsTable").innerHTML = `<tr><th>Format</th><th>Extensions</th><th>Import</th><th>Export</th><th>Typical source</th></tr>` +
+    (S.formats || []).map((f) => `<tr><td>${esc(f.title)}</td><td>${esc(f.ext.join(", "))}</td><td>${f.read ? "✓" : "–"}</td><td>${f.write ? "✓" : "–"}</td><td class="small">${esc(f.note || "")}</td></tr>`).join("");
+}
+$("libFiles").addEventListener("change", async (e) => {
+  const files = [...e.target.files]; if (!files.length) return;
+  const fd = new FormData(); files.forEach((f) => fd.append("files", f, f.name));
+  if (S.lib) fd.append("library_id", S.lib.library_id);
+  $("libTotal").textContent = `Reading ${files.length} file(s)…`;
+  try {
+    S.lib = await api("/api/library/import", { form: fd });
+    S.dd = null; S.ddSeparate = new Set(); $("ddResults").innerHTML = "";
+    renderLibFiles();
+  } catch (err) { $("libTotal").textContent = ""; toast(err.message, true); }
+  e.target.value = "";
+});
+function renderLibFiles() {
+  const L = S.lib;
+  $("libFilesWrap").classList.toggle("hidden", !L);
+  $("libClear").classList.toggle("hidden", !L);
+  $("ddRun").disabled = !L;
+  if (!L) { $("libTotal").textContent = ""; return; }
+  $("libFilesTable").innerHTML = `<tr><th>File</th><th>Format</th><th class="num">Records</th><th class="num">With DOI</th><th class="num">With abstract</th></tr>` +
+    L.files.map((f) => `<tr><td>${esc(f.name)}</td><td>${esc(f.format_title)}</td><td class="num">${num(f.count)}</td><td class="num">${num(f.with_doi)}</td><td class="num">${num(f.with_abstract)}</td></tr>`).join("");
+  $("libTotal").innerHTML = `<b>${num(L.n_refs)}</b> records from ${L.files.length} file(s).`;
+}
+$("libClear").addEventListener("click", async () => {
+  if (S.lib) await api(`/api/library/${S.lib.library_id}/clear`, { method: "POST" }).catch(() => {});
+  S.lib = null; S.dd = null; $("ddResults").innerHTML = ""; renderLibFiles();
+});
+$("ddRun").addEventListener("click", async () => {
+  if (!S.lib) return;
+  busy($("ddRun"), true, "Comparing records…");
+  try {
+    S.ddSeparate = new Set();
+    S.dd = await api(`/api/library/${S.lib.library_id}/dedupe`, { body: {
+      match_doi: $("ddDoi").checked, doi_sanity_check: $("ddDoiCheck").checked, match_isbn: $("ddIsbn").checked,
+      strict_authors: $("ddStrict").checked, jaro_winkler_min: $("ddJw").value, levenshtein_max: $("ddLev").value } });
+    renderDedupe();
+  } catch (err) { toast(err.message, true); } finally { busy($("ddRun"), false); }
+});
+function recLine(r, role, extra = "") {
+  return `<div class="dd-rec ${role}${S.ddSeparate.has(r.index) ? " separated" : ""}">
+    <div>${role === "keep" ? `<span class="pill keep" title="Kept">✓</span>` : `<input type="checkbox" data-sep="${r.index}" title="Not a duplicate: keep this record" ${S.ddSeparate.has(r.index) ? "checked" : ""}>`}</div>
+    <div><div class="t">${esc(r.title || "(no title)")}</div>
+      <div class="m">${esc([r.authors, r.year, r.journal].filter(Boolean).join(" · "))}${r.doi ? ` · doi:${esc(r.doi)}` : ""}</div>
+      <div class="m">From ${esc(r.source)} · row ${r.index + 1}${r.has_abstract ? "" : " · no abstract"}${extra}</div></div>
+    <div>${role === "keep" ? `<span class="pill keep">kept</span>` : `<span class="pill">${esc(REASONS[r.reason] || r.reason)}</span>`}</div></div>`;
+}
+function renderDedupe(filter = "") {
+  const d = S.dd; if (!d) return;
+  const q = filter.toLowerCase();
+  const groups = d.groups.filter((g) => !q || JSON.stringify(g).toLowerCase().includes(q));
+  const reasons = Object.entries(d.by_reason).map(([k, v]) => `<span class="chip">${esc(REASONS[k] || k)} <b>${num(v)}</b></span>`).join("");
+  $("ddResults").innerHTML = `<div class="card">
+    <div class="stats">${stat("Imported", num(d.n_input))}${stat("Duplicates found", num(d.n_duplicates))}${stat("Unique records", num(d.n_unique))}${stat("Duplicate groups", num(d.groups.length))}</div>
+    <div class="chips">${reasons || `<span class="muted small">No duplicates found.</span>`}</div>
+    <div class="export-row" style="margin-top:12px">
+      <select id="ddFormat">${writableFormats().map((f) => `<option value="${f.id}">${esc(f.title)}</option>`).join("")}</select>
+      <a class="primary small-btn filebtn" id="ddExportUnique" href="#">Download unique records</a>
+      <a class="secondary small-btn filebtn" id="ddExportReport" href="/api/library/${S.lib.library_id}/export?which=report">Duplicates report (CSV)</a>
+      <button class="primary small-btn" id="ddToScreening" type="button">Screen the ${num(d.n_unique)} unique records →</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row between"><h3>Review duplicate groups</h3><input id="ddFilter" placeholder="Search titles, authors, DOIs…" style="max-width:280px;margin:0" value="${esc(filter)}"></div>
+    <p class="muted small">Tick a record to keep it as a separate study (not a duplicate). Counts and exports update straight away.${d.groups.length > 300 ? " Showing the first 300 matching groups." : ""}</p>
+    <div class="dd-list">${groups.slice(0, 300).map((g) => `<div class="dd-group">${recLine(g.keep, "keep")}${g.duplicates.map((x) => recLine(x, "dup",
+        Object.keys(x.conflicts).length ? ` · differs in: ${esc(Object.keys(x.conflicts).join(", "))}` : "")).join("")}</div>`).join("") || `<p class="muted">No groups to show.</p>`}
+    ${d.kept_separate.length ? `<h3 style="margin-top:14px">Kept as separate studies</h3>` + d.kept_separate.map((r) => `<div class="dd-group">${recLine({ ...r, reason: "kept separate" }, "dup")}</div>`).join("") : ""}
+    </div>
+  </div>`;
+  const upd = () => { $("ddExportUnique").href = `/api/library/${S.lib.library_id}/export?which=unique&format=${$("ddFormat").value}`; };
+  $("ddFormat").addEventListener("change", upd); upd();
+  $("ddFilter").addEventListener("input", (e) => { const v = e.target.value; clearTimeout(renderDedupe._t); renderDedupe._t = setTimeout(() => { renderDedupe(v); const f = $("ddFilter"); f.focus(); f.setSelectionRange(v.length, v.length); }, 250); });
+  $("ddResults").querySelectorAll("[data-sep]").forEach((cb) => cb.addEventListener("change", async () => {
+    const i = +cb.dataset.sep;
+    if (cb.checked) S.ddSeparate.add(i); else S.ddSeparate.delete(i);
+    try { S.dd = await api(`/api/library/${S.lib.library_id}/review`, { body: { keep_separate: [...S.ddSeparate] } }); renderDedupe($("ddFilter").value); }
+    catch (err) { toast(err.message, true); }
+  }));
+  $("ddToScreening").addEventListener("click", async () => {
+    try { setCsvUpload(await api(`/api/library/${S.lib.library_id}/to-screening`, { method: "POST" })); showTab("ta"); toast(`${num(S.csv.n_rows)} unique records ready to screen`); }
+    catch (err) { toast(err.message, true); }
+  });
+}
+
 // ------------------------------------------------------------------ runs
 async function refreshRuns() {
   const r = await api("/api/jobs").catch(() => ({ jobs: [] }));
@@ -608,7 +716,7 @@ function restoreFields(defaultKeywords) {
 
 async function init() {
   const [cat, fw] = await Promise.all([api("/api/catalog"), api("/api/frameworks")]);
-  S.catalog = cat; S.frameworks = fw.frameworks;
+  S.catalog = cat; S.frameworks = fw.frameworks; S.formats = fw.formats || [];
   S.priceOverrides = store.get("priceOverrides", {});
   S.fw = store.get("fw", "PICOS"); if (!fwDef(S.fw)) S.fw = "PICOS";
   $("pricesAsOf").textContent = cat.prices_as_of;
@@ -617,6 +725,7 @@ async function init() {
   fillProviders();
   renderPriceTable();
   renderFrameworks();
+  renderFormatsTable();
   updateWholeReview();
   showTab(store.get("tab", "model"));
   refreshRuns();
