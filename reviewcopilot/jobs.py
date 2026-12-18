@@ -20,20 +20,28 @@ _JOBS_LOCK = threading.Lock()
 
 
 ROLES = ("primary", "second", "arbiter")
+REVIEW_MODES = ("independent", "check")
 
 
 def reviewers_from_request(spec, require_key=True):
     """Optional second AI reviewer and conflict rule.
 
-    spec = {"second": <model object>, "conflict": "include" | "arbiter", "arbiter": <model object>}
-    Returns None (single reviewer) or {"second": ModelConfig, "conflict": ..., "arbiter": ModelConfig | None}."""
+    spec = {"second": <model object>, "mode": "independent" | "check",
+            "conflict": "include" | "arbiter", "arbiter": <model object>}
+    mode "independent": reviewer 2 reads the article itself, like reviewer 1.
+    mode "check": reviewer 2 sees only the criteria and reviewer 1's extracted elements, decision and
+                  rationale (not the article), and makes its own decision from those.
+    Returns None (single reviewer) or {"second": ModelConfig, "mode": ..., "conflict": ..., "arbiter": ModelConfig | None}."""
     if not spec or not (spec.get("second") or {}).get("model"):
         return None
     rule = spec.get("conflict") or "include"
     if rule not in ("include", "arbiter"):
         raise ValueError("conflict must be 'include' or 'arbiter'.")
+    mode = spec.get("mode") or "independent"
+    if mode not in REVIEW_MODES:
+        raise ValueError("mode must be 'independent' or 'check'.")
     out = {"second": llm.ModelConfig.from_request(spec["second"], require_key=require_key),
-           "conflict": rule, "arbiter": None}
+           "mode": mode, "conflict": rule, "arbiter": None}
     if rule == "arbiter":
         if not (spec.get("arbiter") or {}).get("model"):
             raise ValueError("Choose an arbiter model, or include records the reviewers disagree on.")
@@ -44,7 +52,7 @@ def reviewers_from_request(spec, require_key=True):
 def reviewers_public(rv):
     if not rv:
         return None
-    return {"second": rv["second"].public(), "conflict": rv["conflict"],
+    return {"second": rv["second"].public(), "mode": rv.get("mode", "independent"), "conflict": rv["conflict"],
             "arbiter": rv["arbiter"].public() if rv.get("arbiter") else None}
 
 
@@ -90,6 +98,8 @@ class Job:
         if not self.reviewers:
             return self.cfg.model
         lab = f"{self.cfg.model} + {self.reviewers['second'].model}"
+        if self.reviewers.get("mode") == "check":
+            lab += " (checks reviewer 1)"
         if self.reviewers.get("arbiter"):
             lab += f" (arbiter {self.reviewers['arbiter'].model})"
         return lab
@@ -247,7 +257,7 @@ def _ta_row(rec, elements, out, stage):
     return row
 
 
-def _screen_batch(job, batch, elements, s, depth=0, role="primary"):
+def _screen_batch(job, batch, elements, s, depth=0, role="primary", prompt_fn=None):
     """Screen one batch. Returns [(record, output_dict, (in,out,cost) | None)].
 
     Retries up to max_retries times; records the model skipped or mangled are
@@ -255,7 +265,8 @@ def _screen_batch(job, batch, elements, s, depth=0, role="primary"):
     if job.cancel.is_set():
         return [(r, {"_cancelled": True}, None) for r in batch]
     max_retries = int(s.get("max_retries", 3))
-    prompt = screening.ta_prompt(batch, elements, s["framework"], s.get("criteria", {}), s)
+    prompt = (prompt_fn(batch) if prompt_fn
+              else screening.ta_prompt(batch, elements, s["framework"], s.get("criteria", {}), s))
     last_err = ""
     for attempt in range(1, max_retries + 1):
         if job.cancel.is_set():
@@ -275,7 +286,7 @@ def _screen_batch(job, batch, elements, s, depth=0, role="primary"):
             if missing:
                 job.add_log(f"Model skipped {len(missing)} id(s) in a batch; retrying them individually.")
                 for r in missing:
-                    out.extend(_screen_batch(job, [r], elements, s, depth + 1, role) if depth < 2
+                    out.extend(_screen_batch(job, [r], elements, s, depth + 1, role, prompt_fn) if depth < 2
                                else [(r, {"Rationale": "Model did not return this id."}, None)])
             return out
         except llm.LLMError as e:
@@ -293,7 +304,7 @@ def _screen_batch(job, batch, elements, s, depth=0, role="primary"):
         job.add_log(f"Splitting a failing batch of {len(batch)} into single articles.")
         out = []
         for r in batch:
-            out.extend(_screen_batch(job, [r], elements, s, depth + 1, role))
+            out.extend(_screen_batch(job, [r], elements, s, depth + 1, role, prompt_fn))
         return out
     if not last_err:
         return [(r, {"_cancelled": True}, None) for r in batch]
@@ -379,7 +390,10 @@ def _screen_ta_reviewers(job, batch, elements, s):
     first = _screen_batch(job, batch, elements, s, role="primary")
     if not job.reviewers:
         return first
-    second = {r["id"]: (o, u) for r, o, u in _screen_batch(job, batch, elements, s, role="second")}
+    if job.reviewers.get("mode") == "check":
+        second = _check_ta(job, first, elements, s)
+    else:
+        second = {r["id"]: (o, u) for r, o, u in _screen_batch(job, batch, elements, s, role="second")}
     # Records the two reviewers disagree on, screened together by the arbiter (one call per batch).
     conflicted = [r for r, o, u in first
                   if not o.get("_cancelled") and r["id"] in second
@@ -397,6 +411,25 @@ def _screen_ta_reviewers(job, batch, elements, s):
                         lambda rid=rec["id"]: arb.get(rid, ({"Rationale": "Arbiter not run."}, None)))
         out.append((rec, o, u))
     return out
+
+
+def _check_item(rid, out, elements):
+    return {"id": rid, "elements": {k: out.get(k, "") for k, _, _ in elements},
+            "decision": screening.normalize_decision(out.get("Decision")), "rationale": out.get("Rationale", "")}
+
+
+def _check_ta(job, first, elements, s, stage="ta"):
+    """Check mode: reviewer 2 judges reviewer 1's extraction + decision (no abstract), one call per batch."""
+    usable = [(r, o) for r, o, u in first if _final(o, u)]
+    second = {r["id"]: ({"Rationale": "Reviewer 1 gave no decision to check."}, None)
+              for r, o, u in first if not _final(o, u)}
+    if usable and not job.cancel.is_set():
+        prior = {r["id"]: o for r, o in usable}
+        fn = lambda b: screening.check_prompt([_check_item(r["id"], prior[r["id"]], elements) for r in b],  # noqa: E731
+                                              elements, s["framework"], s.get("criteria", {}), s, stage=stage)
+        for r, o, u in _screen_batch(job, [r for r, _ in usable], elements, s, role="second", prompt_fn=fn):
+            second[r["id"]] = (o, u)
+    return second
 
 
 # ------------------------------------------------------------ full text
@@ -428,7 +461,7 @@ def _run_ft(job, data):
             return path, {**base, "AI_Decision": "Error", "AI_Rationale": f"Could not read PDF: {e}"}, None
         prompt = screening.ft_prompt(name, text, elements, s["framework"], s.get("criteria", {}), s)
 
-        def call(role):
+        def call(role, prompt=prompt):
             """-> (out dict with Decision/Rationale/title/elements, usage | None | 'cancelled')"""
             last = ""
             for attempt in range(1, max_retries + 1):
@@ -457,7 +490,14 @@ def _run_ft(job, data):
 
         out, usage = call("primary")
         if job.reviewers and usage != "cancelled":
-            ob, ub = call("second")
+            if job.reviewers.get("mode") == "check":
+                if _final(out, usage):
+                    ob, ub = call("second", screening.check_prompt(
+                        [_check_item(name, out, elements)], elements, s["framework"], s.get("criteria", {}), s, stage="ft"))
+                else:
+                    ob, ub = {"Rationale": "Reviewer 1 gave no decision to check."}, None
+            else:
+                ob, ub = call("second")
             if ub == "cancelled":
                 out, usage = {"_cancelled": True}, "cancelled"
             else:

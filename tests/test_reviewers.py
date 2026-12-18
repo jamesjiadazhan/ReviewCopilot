@@ -19,7 +19,11 @@ from reviewcopilot import jobs, llm  # noqa: E402
 DECISIONS = {"m1": {"1", "2", "3"}, "m2": {"1", "4", "5"}, "arb": {"4"}}
 
 
+PROMPTS = []
+
+
 def fake_complete(cfg, system, prompt):
+    PROMPTS.append((cfg.model, prompt))
     arts = json.loads(re.search(r"```(.*?)```", prompt, re.S).group(1))
     res = {"results": [{"id": a["id"], "Decision": "Include" if a["id"] in DECISIONS[cfg.model] else "Exclude",
                         "Rationale": f"{cfg.model} says so"} for a in arts]}
@@ -31,12 +35,12 @@ def model(name):
             "input_price": 1, "output_price": 1}
 
 
-def run(conflict):
+def run(conflict, mode="independent"):
     rows = [{"id": str(i), "title": f"Title {i}", "abstract": "word " * 60} for i in range(1, 7)]
     data = {"rows": rows, "cols": {"id": "id", "title": "title", "abstract": "abstract", "human": ""}}
     settings = {"framework": "PICOS", "criteria": {"Population": "adults"}, "exclusion_keywords": [],
                 "batch_size": 3, "workers": 2, "name": "t"}
-    spec = {"second": model("m2"), "conflict": conflict, "arbiter": model("arb") if conflict == "arbiter" else None}
+    spec = {"second": model("m2"), "mode": mode, "conflict": conflict, "arbiter": model("arb") if conflict == "arbiter" else None}
     job = jobs.Job("ta", llm.ModelConfig.from_request(model("m1")), settings, tempfile.mkdtemp(),
                    jobs.reviewers_from_request(spec))
     with mock.patch.object(llm, "complete", fake_complete), mock.patch.object(jobs.llm, "complete", fake_complete):
@@ -67,6 +71,21 @@ class TestReviewers(unittest.TestCase):
         costs = job.summary["reviewers"]["cost_by_reviewer"]
         self.assertGreater(costs["arbiter"], 0)
         self.assertAlmostEqual(sum(costs.values()), job.cost, places=9)
+
+    def test_check_mode_sees_only_reviewer_1(self):
+        PROMPTS.clear()
+        job, rows = run("include", mode="check")
+        self.assertEqual(job.status, "done")
+        self.assertEqual({i for i, r in rows.items() if r["AI_Decision"] == "Include"}, {"1", "2", "3", "4", "5"})
+        self.assertEqual(job.summary["reviewers"]["mode"], "check")
+        checks = [p for m, p in PROMPTS if m == "m2"]
+        self.assertTrue(checks)
+        for p in checks:
+            self.assertNotIn("word word", p)              # no abstract text
+            self.assertIn("Reviewer 1 decision", p)
+            self.assertIn("m1 says so", p)                # reviewer 1's rationale
+        with self.assertRaises(ValueError):
+            jobs.reviewers_from_request({"second": model("m2"), "mode": "peek"})
 
     def test_single_reviewer_unchanged(self):
         self.assertIsNone(jobs.reviewers_from_request(None))

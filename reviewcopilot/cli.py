@@ -63,6 +63,9 @@ def add_reviewer_args(p):
     g.add_argument("--second-model", help="Model of the second reviewer (can be the same model: an independent re-run)")
     g.add_argument("--second-effort", choices=["default", "none", "low", "medium", "high", "xhigh"],
                    help="Default: same as --effort")
+    g.add_argument("--second-mode", choices=["independent", "check"], default="independent",
+                   help="independent: reviewer 2 reads each article itself. check: reviewer 2 sees only the criteria "
+                        "and reviewer 1's extracted elements, decision and rationale (cheaper; no article text)")
     g.add_argument("--conflict", choices=["include", "arbiter"], default="include",
                    help="When the two reviewers disagree: include the record, or ask an arbiter model")
     g.add_argument("--arbiter-provider", choices=providers, help="Default: same as --provider")
@@ -90,7 +93,8 @@ def build_reviewers(a, require_key=True):
             if getattr(a, "service_tier", "default") == "flex" and "flex_input" in cat:
                 m["service_tier"] = "flex"
         return m
-    spec = {"second": model(a.second_provider, a.second_model, a.second_effort or a.effort, "second"), "conflict": a.conflict}
+    spec = {"second": model(a.second_provider, a.second_model, a.second_effort or a.effort, "second"), "conflict": a.conflict,
+            "mode": getattr(a, "second_mode", "independent")}
     if a.conflict == "arbiter":
         if not a.arbiter_model:
             raise UsageError("--conflict arbiter needs --arbiter-model.")
@@ -101,13 +105,13 @@ def build_reviewers(a, require_key=True):
         raise UsageError(str(e))
 
 
-def reviewer_cost_per_record(est, cfg, rv):
+def reviewer_cost_per_record(est, cfg, rv, stage="ta"):
     """Quick-estimate cost per record for the primary model plus any second reviewer / arbiter."""
-    def c(m):
-        return (est["in_tokens_per_record"] * m.input_price + est["out_tokens_per_record"] * m.output_price) / 1e6
+    def c(m, share=1.0):
+        return (est["in_tokens_per_record"] * share * m.input_price + est["out_tokens_per_record"] * m.output_price) / 1e6
     per = c(cfg)
     if rv:
-        per += c(rv["second"])
+        per += c(rv["second"], costs.check_input_share(stage) if rv.get("mode") == "check" else 1.0)
         if rv.get("arbiter"):
             per += costs.ASSUMED_CONFLICT_RATE * c(rv["arbiter"])
     return per
@@ -294,7 +298,7 @@ def cmd_estimate(a):
     out_per = a.out_tokens or (400 if a.stage == "ta" else 900)
     est = costs.quick_estimate(a.stage, settings, data, cfg, out_per, a.target_n)
     if cfg:
-        per = reviewer_cost_per_record(est, cfg, rv)
+        per = reviewer_cost_per_record(est, cfg, rv, a.stage)
         est["selected_model"] = {"provider": cfg.provider, "model": cfg.model, "cost_per_record": per,
                                  "cost": per * est["target_n"]}
         if rv:
@@ -317,7 +321,7 @@ def cmd_screen(a):
     # cost guard (uses a quick estimate before spending anything)
     if a.max_cost is not None:
         est = costs.quick_estimate(a.stage, settings, data, cfg, 400 if a.stage == "ta" else 900)
-        per = reviewer_cost_per_record(est, cfg, rv)
+        per = reviewer_cost_per_record(est, cfg, rv, a.stage)
         n = min(a.pilot, n_all) if a.pilot else n_all
         if per * n > a.max_cost:
             emit({"status": "aborted", "reason": "max_cost exceeded",

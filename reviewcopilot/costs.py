@@ -10,6 +10,13 @@ CHARS_PER_TOKEN = 4.0  # rough rule of thumb for English text
 # Quick estimates with an arbiter assume it sees this share of records (two-reviewer
 # conflict rates on the benchmark reviews were about 2-22%); a pilot measures the real rate.
 ASSUMED_CONFLICT_RATE = 0.15
+# A second reviewer in "check" mode reads reviewer 1's extraction instead of the article. Its input,
+# as a share of reviewer 1's input, measured on the benchmark (GPT-6 Luna, four reviews):
+CHECK_INPUT_SHARE = {"ta": 0.7, "ft": 0.15}
+
+
+def check_input_share(stage):
+    return CHECK_INPUT_SHARE.get(stage, 1.0)
 
 
 def _bootstrap_mean_ci(values, reps=2000, seed=7):
@@ -49,6 +56,7 @@ def job_summary(job):
         both = st["agreed"] + st["conflicts"]
         s["reviewers"] = {
             "primary": job.cfg.model, "second": rv["second"].model, "conflict": rv["conflict"],
+            "mode": rv.get("mode", "independent"),
             "arbiter": rv["arbiter"].model if rv.get("arbiter") else None,
             "cost_by_reviewer": {k: round(v, 6) for k, v in job.cost_by_role.items() if k != "arbiter" or rv.get("arbiter")},
             **st, "conflict_rate": (st["conflicts"] / both) if both else None,

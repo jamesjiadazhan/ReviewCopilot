@@ -233,6 +233,49 @@ Targeted criteria:
 """
 
 
+CHECK_NOTE = (
+    "You cannot see the articles themselves. Another reviewer (reviewer 1) has already read each article, "
+    "extracted the {fw} elements and made a decision with a rationale. Using ONLY the extracted elements, "
+    "reviewer 1's decision and rationale, and the targeted criteria, make your own decision for each article. "
+    "Reviewer 1 may have misread a criterion, been too strict or too lenient, or drawn a conclusion that the "
+    "extracted elements do not support; check the reasoning against the criteria rather than copying the decision. "
+    "An element given as \"\" was not reported in the {source}."
+)
+
+
+def check_prompt(items, elements, fw_key, criteria, opts, stage="ta"):
+    """Second reviewer in 'check' mode: judges reviewer 1's extraction and decision, without the article text.
+
+    items: [{"id": ..., "elements": {key: value}, "decision": ..., "rationale": ...}]"""
+    fw = framework_name(fw_key, elements)
+    source = "title/abstract" if stage == "ta" else "full text"
+    arts = []
+    for it in items:
+        a = {"id": it["id"]}
+        for key, _, label in elements:
+            a[label] = it["elements"].get(key, "")
+        a["Reviewer 1 decision"] = it.get("decision", "")
+        a["Reviewer 1 rationale"] = it.get("rationale", "")
+        arts.append(a)
+    example = {"results": [{"id": items[0]["id"], "Decision": "Include or Exclude",
+                            "Rationale": "<one short paragraph: does the evidence meet each criterion, and do you agree with reviewer 1?>"}]}
+    return f"""Your task is to decide whether each of the following articles should be included or excluded from a systematic review at the {source} screening stage, using the {fw} framework.
+{CHECK_NOTE.format(fw=fw, source=source)}
+{_decision_rules(elements, opts, stage=stage)}
+
+Return ONLY a JSON object of the form {{"results": [...]}} with exactly one entry per article, in the same order, each with the keys "id", "Decision", and "Rationale". "Decision" must be exactly "Include" or "Exclude". Copy each "id" exactly as given.
+
+Example response format:
+{json.dumps(example, indent=1, ensure_ascii=False)}
+
+Reviewer 1's extraction and decision for each article (JSON, delimited by triple backticks):
+```{json.dumps(arts, ensure_ascii=False)}```
+
+Targeted criteria:
+{format_criteria(elements, criteria, opts.get("additional_criteria", ""))}
+"""
+
+
 # ----------------------------------------------------------------- parsing
 
 def parse_json_response(text):

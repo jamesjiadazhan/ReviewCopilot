@@ -235,7 +235,7 @@ const PICKER_MOUNT = { rv2: "rv2Picker", arb: "arbPicker", ftm: "ftmPicker" };
 const EFFORT_OPTS = [["default", "Model default"], ["none", "None"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"]]
   .map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
 const ASSUMED_CONFLICT_RATE = 0.15; // quick estimates only; a pilot measures the real rate
-function rvState() { return store.get("rv", { on: false, conflict: "include", rv2: { ...PICKER_DEFAULTS.rv2 }, arb: { ...PICKER_DEFAULTS.arb } }); }
+function rvState() { return store.get("rv", { on: false, conflict: "include", mode: "independent", rv2: { ...PICKER_DEFAULTS.rv2 }, arb: { ...PICKER_DEFAULTS.arb } }); }
 function pickerState(k) { return k === "ftm" ? store.get("ftm", null) : rvState()[k]; }
 function readPicker(k) {
   const g = (f) => $(`${k}-${f}`);
@@ -251,6 +251,7 @@ function saveRv() {
   const st = rvState();
   st.on = $("rvOn").checked;
   st.conflict = document.querySelector('input[name="rvConflict"]:checked').value;
+  st.mode = rvMode();
   ["rv2", "arb"].forEach((k) => { if ($(`${k}-model`)) st[k] = readPicker(k); });
   store.set("rv", st);
 }
@@ -343,19 +344,23 @@ function modelPayloadFor(stage) {
   if (stage === "ft" && ftDifferent()) return pickerPayload("ftm", "ft");
   return { ...modelPayload(), effort: stage === "ft" ? $("effortFt").value : $("effort").value };
 }
+function rvMode() { return document.querySelector('input[name="rvMode"]:checked').value; }
+// A reviewer 2 in "check" mode reads reviewer 1's extraction instead of the article: its input as a share of
+// reviewer 1's (measured on the benchmark; mirrors costs.CHECK_INPUT_SHARE).
+const CHECK_INPUT_SHARE = { ta: 0.7, ft: 0.15 };
 function reviewersPayload(stage = "ta") {
   if (!$("rvOn").checked) return null;
   const conflict = document.querySelector('input[name="rvConflict"]:checked').value;
-  return { second: pickerPayload("rv2", stage), conflict, arbiter: conflict === "arbiter" ? pickerPayload("arb", stage) : null };
+  return { second: pickerPayload("rv2", stage), mode: rvMode(), conflict, arbiter: conflict === "arbiter" ? pickerPayload("arb", stage) : null };
 }
 function reviewersExtraPerRecord(stage, inTok, outTok) {
   const rv = reviewersPayload(stage); if (!rv) return 0;
-  const c = (m) => (inTok * (+m.input_price || 0) + outTok * (+m.output_price || 0)) / 1e6;
-  return c(rv.second) + (rv.arbiter ? ASSUMED_CONFLICT_RATE * c(rv.arbiter) : 0);
+  const c = (m, share = 1) => (inTok * share * (+m.input_price || 0) + outTok * (+m.output_price || 0)) / 1e6;
+  return c(rv.second, rv.mode === "check" ? CHECK_INPUT_SHARE[stage] || 1 : 1) + (rv.arbiter ? ASSUMED_CONFLICT_RATE * c(rv.arbiter) : 0);
 }
 function reviewersLabel(stage = "ta") {
   const rv = reviewersPayload(stage); if (!rv) return "";
-  return ` + ${rv.second.model}` + (rv.arbiter ? ` (arbiter ${rv.arbiter.model})` : " (include on conflict)");
+  return ` + ${rv.second.model}` + (rv.mode === "check" ? " checking reviewer 1" : "") + (rv.arbiter ? ` (arbiter ${rv.arbiter.model})` : " (include on conflict)");
 }
 function updateRvNote() {
   if (!$("rv2-model") || !$("arb-model") || !$("ftm-model")) return updatePill(); // pickers still being built
@@ -367,7 +372,12 @@ function updateRvNote() {
   $("arbBody").classList.toggle("hidden", conflict !== "arbiter");
   if (on) {
     const same = $("rv2-provider").value === $("provider").value && pickerModelId("rv2") === currentModelId();
-    $("rvNote").innerHTML = same
+    const check = rvMode() === "check";
+    $("rvNote").innerHTML = check
+      ? `<span class="tag">checks reviewer 1</span> <b>${esc(currentModelId())}</b> screens every record; <b>${esc(pickerModelId("rv2"))}</b> then reviews its extracted elements, decision and reason against your criteria, without the article. `
+        + (conflict === "arbiter" ? `Conflicts go to <b>${esc(pickerModelId("arb"))}</b>, which reads the article; its decision is final.` : `Conflicts are included.`)
+        + ` Results show each reviewer's decision and a Conflict column.`
+      : same
       ? `<span class="tag">same model</span> Reviewer 2 is an independent re-run of the same model. With temperature 0 and reasoning off the two runs will mostly agree; a different model gives a more independent second opinion.`
       : `Every record is screened by <b>${esc(currentModelId())}</b>${ftDifferent() ? ` (full text: <b>${esc(pickerModelId("ftm"))}</b>)` : ""} and <b>${esc(pickerModelId("rv2"))}</b>. `
         + (conflict === "arbiter" ? `Conflicts go to <b>${esc(pickerModelId("arb"))}</b>, whose decision is final.` : `Conflicts are included.`)
@@ -660,7 +670,7 @@ function reviewersBlock(r) {
     ? `arbiter ${esc(r.arbiter)}: ${num(r.arbiter_include)} included, ${num(r.arbiter_exclude)} excluded${r.arbiter_failed ? `, ${num(r.arbiter_failed)} no decision (included)` : ""}`
     : `${num(r.included_on_conflict)} included`;
   const cost = Object.entries(r.cost_by_reviewer || {}).map(([k, v]) => `${({ primary: "reviewer 1", second: "reviewer 2", arbiter: "arbiter" })[k]} ${money(v)}`).join(" · ");
-  return `<div class="callout info"><b>Two AI reviewers</b>: ${esc(r.primary)} + ${esc(r.second)}
+  return `<div class="callout info"><b>Two AI reviewers</b>: ${esc(r.primary)} + ${esc(r.second)}${r.mode === "check" ? " (checking reviewer 1's extraction and decision)" : ""}
     <div class="stats">${stat("Agreed", num(r.agreed))}${stat("Conflicts", `${num(r.conflicts)} (${pct(r.conflict_rate)})`)}</div>
     <span class="small">Conflicts: ${res}. Cost: ${cost}.</span></div>`;
 }
@@ -979,7 +989,7 @@ function bind() {
   $("rvOn").addEventListener("change", () => { saveRv(); updateRvNote(); });
   $("taExample").addEventListener("click", () => loadExampleData("ta", $("taExample")));
   $("ftExample").addEventListener("click", () => loadExampleData("ft", $("ftExample")));
-  document.querySelectorAll('input[name="rvConflict"]').forEach((r) => r.addEventListener("change", () => { saveRv(); updateRvNote(); }));
+  document.querySelectorAll('input[name="rvConflict"], input[name="rvMode"]').forEach((r) => r.addEventListener("change", () => { saveRv(); updateRvNote(); }));
   $("ftQuick2").addEventListener("click", () => runQuick("ft", $("ftQuick2")));
 }
 function restoreFields(defaultKeywords) {
@@ -1006,6 +1016,7 @@ async function init() {
   const rv = rvState();
   $("rvOn").checked = !!rv.on;
   document.querySelector(`input[name="rvConflict"][value="${rv.conflict === "arbiter" ? "arbiter" : "include"}"]`).checked = true;
+  document.querySelector(`input[name="rvMode"][value="${rv.mode === "check" ? "check" : "independent"}"]`).checked = true;
   $("ftDiff").checked = !!store.get("ftDiff", false);
   $("tier").value = store.get("tier", "default") === "flex" ? "flex" : "default";
   buildPicker("rv2"); buildPicker("arb"); buildPicker("ftm");

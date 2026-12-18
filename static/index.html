@@ -194,7 +194,10 @@
           <div id="rv2Picker"></div>
         </div>
         <div class="subcard">
-          <h3>When the two reviewers disagree</h3>
+          <h3>What reviewer 2 sees</h3>
+          <label class="check"><input type="radio" name="rvMode" value="independent" checked> <span><b>The article</b>: reviewer 2 reads each title/abstract or PDF itself, like reviewer 1 (a fully independent second opinion)</span></label>
+          <label class="check"><input type="radio" name="rvMode" value="check"> <span><b>Reviewer 1's work only</b>: reviewer 2 sees the criteria and reviewer 1's extracted elements, decision and reason, not the article, and makes its own decision. Cheaper (about 70% of reviewer 1's cost at title/abstract, 15% at full text), but in our benchmark it found no missed studies: it can only judge what reviewer 1 wrote down</span></label>
+          <h3 style="margin-top:14px">When the two reviewers disagree</h3>
           <label class="check"><input type="radio" name="rvConflict" value="include" checked> <span><b>Include the record</b>: it goes on to the next stage (highest recall; the usual choice at title/abstract)</span></label>
           <label class="check"><input type="radio" name="rvConflict" value="arbiter"> <span><b>Ask an arbiter model</b>: a third model screens only the conflicting records, and its decision is final</span></label>
           <div id="arbBody" class="hidden"><div id="arbPicker"></div></div>

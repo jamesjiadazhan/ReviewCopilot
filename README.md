@@ -81,7 +81,14 @@ These are the defaults. Each stage has its own reasoning effort in **1 · Model*
 
 ### Second AI reviewer (optional)
 
-Like dual human screening, a second model can screen every record independently. Switch it on under **1 · Model → Second AI reviewer** and choose what happens when the two disagree:
+Like dual human screening, a second model can screen every record. Switch it on under **1 · Model → Second AI reviewer** and choose what reviewer 2 sees:
+
+| What reviewer 2 sees | What it does | Cost |
+|---|---|---|
+| **The article** (default) | Reads each title/abstract or PDF itself, like reviewer 1: a fully independent second opinion. | About the same as reviewer 1. |
+| **Reviewer 1's work only** | Sees only your criteria and reviewer 1's extracted elements (e.g. PICOS), decision and reason, then makes its own decision. It checks the reasoning, not the article. | About 70% of reviewer 1 at title/abstract and 15% at full text. |
+
+Then choose what happens when the two disagree:
 
 | When the reviewers disagree | What happens | Use it when |
 |---|---|---|
@@ -92,6 +99,7 @@ The results CSV gains the columns `Conflict`, `Reviewer_1_Decision`, `Reviewer_2
 
 What the [benchmark](https://jamesjiadazhan.github.io/ReviewCopilot_Benchmark/ai_reviewers_benchmark.html) found, at title/abstract across four published reviews:
 - **A different model as reviewer 2 raises recall.** With Claude Haiku 5.5 added (include on conflict), 119 of 123 finally included studies were kept, against 117 for GPT-6 Luna alone. Humans had to read 989 records instead of 752, at about three times the cost.
+- **A reviewer 2 that sees only reviewer 1's work did not help.** With GPT-6 Luna checking Luna's extraction, decision and reason (effort none or medium), recall stayed at 117 of 123 at title/abstract and 31 of 41 at full text, while humans had to read 18–30% more records. Used as the final decision-maker, it lost studies. See the [checker benchmark](https://jamesjiadazhan.github.io/ReviewCopilot_Benchmark/check_reviewer_benchmark.html).
 - **An arbiter makes screening more precise, not more sensitive.** With two Luna runs and GPT-6.1 Terra as arbiter, recall stayed at 117 of 123. At full text, false positives fell from 15 to 13.
 
 > **Privacy:** API keys are never written to disk. Your browser remembers them only if you tick *Remember keys*.
